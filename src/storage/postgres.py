@@ -1,0 +1,234 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Dict, Generator, List, Mapping, Optional, Sequence, Union
+
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+from .base import DatabaseConnector, QueryParams
+from .config import PostgreConfig
+
+
+class PostgreSQLConnector(DatabaseConnector):
+    """PostgreSQL 資料庫連線器（基於 psycopg 3 與 ConnectionPool）。"""
+
+    def __init__(self, config: PostgreConfig) -> None:
+        super().__init__(config)
+        self.config: PostgreConfig = config
+        self._pool: Optional[ConnectionPool] = None
+        self._conninfo: str = make_conninfo(
+            host=config.host,
+            port=config.port,
+            user=config.user,
+            password=config.password,
+            dbname=config.database,
+        )
+        self._tx_conn: ContextVar[Optional[Any]] = ContextVar(
+            f"pg_tx_conn_{id(self)}",
+            default=None,
+        )
+
+    def connect(self) -> None:
+        """初始化連線池並等待初始連線就緒。"""
+        if self._pool is None:
+            pool = ConnectionPool(
+                conninfo=self._conninfo,
+                min_size=self.config.min_size,
+                max_size=self.config.max_size,
+                timeout=self.config.timeout,
+                max_idle=self.config.max_idle,
+                open=True,
+            )
+            try:
+                pool.wait(timeout=self.config.timeout)
+            except Exception:
+                pool.close()
+                raise
+            self._pool = pool
+
+    @contextmanager
+    def _get_connection(self) -> Generator[Any, None, None]:
+        """取得目前交易中的連線；若未在交易中則自連線池借用一條連線。"""
+        tx_conn = self._tx_conn.get()
+        if tx_conn is not None:
+            yield tx_conn
+            return
+
+        if self._pool is None:
+            self.connect()
+
+        assert self._pool is not None
+        with self._pool.connection() as conn:
+            yield conn
+
+    @contextmanager
+    def transaction(self) -> Generator[Any, None, None]:
+        """開啟資料庫交易；區塊內所有 execute / executemany / upsert_many 共用同一交易。
+
+        支援巢狀呼叫（內層會自動建立 PostgreSQL SAVEPOINT）。
+        """
+        existing_conn = self._tx_conn.get()
+        if existing_conn is not None:
+            with existing_conn.transaction():
+                yield existing_conn
+            return
+
+        if self._pool is None:
+            self.connect()
+
+        assert self._pool is not None
+        with self._pool.connection() as conn:
+            with conn.transaction():
+                token = self._tx_conn.set(conn)
+                try:
+                    yield conn
+                finally:
+                    self._tx_conn.reset(token)
+
+    def execute(
+        self,
+        query: Union[str, sql.Composable],
+        params: Optional[QueryParams] = None,
+    ) -> List[Dict[str, Any]]:
+        """執行單筆 SQL 查詢；若有結果集則回傳 list[dict]，否則回傳空 list。"""
+        with self._get_connection() as conn:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(query, params)
+                if cur.description:
+                    return cur.fetchall()
+                return []
+
+    def executemany(
+        self,
+        query: Union[str, sql.Composable],
+        params_seq: Sequence[QueryParams],
+    ) -> int:
+        """批次執行同一個 SQL 語句，回傳本次提交的參數筆數。"""
+        if not params_seq:
+            return 0
+
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.executemany(query, params_seq)
+                return len(params_seq)
+
+    def upsert_many(
+        self,
+        table: str,
+        records: Sequence[Mapping[str, Any]],
+        conflict_columns: Sequence[str],
+        update_columns: Optional[Sequence[str]] = None,
+        schema: Optional[str] = None,
+        batch_size: Optional[int] = None,
+    ) -> int:
+        """批次寫入 list[dict]，衝突時依 conflict_columns 執行 DO UPDATE 或 DO NOTHING。
+
+        - 若 `update_columns` 為 `None`，自動更新所有非衝突欄位（若全部皆為衝突欄位則改為 `DO NOTHING`）。
+        - 若 `update_columns` 為空序列 `[]`，則固定執行 `ON CONFLICT (...) DO NOTHING`。
+        - 支援傳入 `schema` 或 `table="schema.table"` 形式；所有識別字皆以 `psycopg.sql.Identifier` 跳脫。
+        """
+        if not records:
+            return 0
+
+        if not conflict_columns:
+            raise ValueError("conflict_columns must not be empty")
+
+        if batch_size is not None and batch_size <= 0:
+            raise ValueError(f"batch_size must be > 0, got {batch_size}")
+
+        table_ident = self._build_table_identifier(table, schema)
+        columns = list(records[0].keys())
+        if not columns:
+            raise ValueError("records must contain at least one column")
+
+        column_set = set(columns)
+        for idx, record in enumerate(records):
+            if set(record.keys()) != column_set:
+                raise ValueError(
+                    f"Record at index {idx} has inconsistent columns with the first record"
+                )
+
+        missing_conflicts = [c for c in conflict_columns if c not in column_set]
+        if missing_conflicts:
+            raise ValueError(
+                f"conflict_columns contains unknown columns: {missing_conflicts}"
+            )
+
+        if update_columns is None:
+            conflict_set = set(conflict_columns)
+            target_update_columns = [c for c in columns if c not in conflict_set]
+        else:
+            missing_updates = [c for c in update_columns if c not in column_set]
+            if missing_updates:
+                raise ValueError(
+                    f"update_columns contains unknown columns: {missing_updates}"
+                )
+            target_update_columns = list(update_columns)
+
+        if target_update_columns:
+            assignments = sql.SQL(", ").join(
+                sql.SQL("{col} = EXCLUDED.{col}").format(col=sql.Identifier(col))
+                for col in target_update_columns
+            )
+            conflict_action = sql.SQL("DO UPDATE SET {assignments}").format(
+                assignments=assignments
+            )
+        else:
+            conflict_action = sql.SQL("DO NOTHING")
+
+        query = sql.SQL(
+            "INSERT INTO {table} ({columns}) VALUES ({placeholders}) "
+            "ON CONFLICT ({conflicts}) {action}"
+        ).format(
+            table=table_ident,
+            columns=sql.SQL(", ").join(sql.Identifier(col) for col in columns),
+            placeholders=sql.SQL(", ").join(sql.Placeholder(col) for col in columns),
+            conflicts=sql.SQL(", ").join(
+                sql.Identifier(col) for col in conflict_columns
+            ),
+            action=conflict_action,
+        )
+
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                if batch_size is None:
+                    cur.executemany(query, records)
+                else:
+                    for start in range(0, len(records), batch_size):
+                        cur.executemany(query, records[start : start + batch_size])
+
+        return len(records)
+
+    @staticmethod
+    def _build_table_identifier(table: str, schema: Optional[str]) -> sql.Identifier:
+        if not table or not table.strip():
+            raise ValueError("table must not be empty")
+
+        if schema is not None:
+            if not schema.strip():
+                raise ValueError("schema must not be empty when provided")
+            return sql.Identifier(schema.strip(), table.strip())
+
+        parts = [part.strip() for part in table.split(".")]
+        if any(not part for part in parts) or len(parts) > 2:
+            raise ValueError(f"Invalid table name: {table!r}")
+        return sql.Identifier(*parts)
+
+    def close(self) -> None:
+        """關閉連線池以釋放資源。"""
+        if self._pool is not None:
+            self._pool.close()
+            self._pool = None
+
+    def is_healthy(self) -> bool:
+        """檢查資料庫連線狀態是否正常。"""
+        if self._pool is None:
+            return False
+
+        try:
+            self.execute("SELECT 1")
+            return True
+        except Exception:
+            return False
