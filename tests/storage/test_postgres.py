@@ -79,15 +79,15 @@ def test_postgre_config_validation():
 
 
 def test_postgre_config_from_env(monkeypatch):
-    monkeypatch.setenv("POSTGRES_HOST", "db.internal")
-    monkeypatch.setenv("POSTGRES_PORT", "5433")
-    monkeypatch.setenv("POSTGRES_USER", "etl_user")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "etl_pass")
-    monkeypatch.setenv("POSTGRES_DB", "stocks")
-    monkeypatch.setenv("POSTGRES_POOL_MIN_SIZE", "2")
-    monkeypatch.setenv("POSTGRES_POOL_MAX_SIZE", "8")
-    monkeypatch.setenv("POSTGRES_POOL_TIMEOUT", "15.5")
-    monkeypatch.setenv("POSTGRES_POOL_MAX_IDLE", "120.0")
+    monkeypatch.setenv("PG_HOST", "db.internal")
+    monkeypatch.setenv("PG_PORT", "5433")
+    monkeypatch.setenv("PG_USER", "etl_user")
+    monkeypatch.setenv("PG_PASSWORD", "etl_pass")
+    monkeypatch.setenv("PG_DB", "stocks")
+    monkeypatch.setenv("PG_POOL_MIN_SIZE", "2")
+    monkeypatch.setenv("PG_POOL_MAX_SIZE", "8")
+    monkeypatch.setenv("PG_POOL_TIMEOUT", "15.5")
+    monkeypatch.setenv("PG_POOL_MAX_IDLE", "120.0")
 
     config = PostgreConfig.from_env(load_env=False)
     assert config.host == "db.internal"
@@ -126,11 +126,11 @@ def test_postgre_config_from_env_file(tmp_path, monkeypatch):
 
 
 def test_postgre_config_from_env_missing_required(monkeypatch):
-    monkeypatch.delenv("POSTGRES_USER", raising=False)
-    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
-    monkeypatch.delenv("POSTGRES_DB", raising=False)
+    monkeypatch.delenv("PG_USER", raising=False)
+    monkeypatch.delenv("PG_PASSWORD", raising=False)
+    monkeypatch.delenv("PG_DB", raising=False)
 
-    with pytest.raises(ValueError, match="POSTGRES_USER"):
+    with pytest.raises(ValueError, match="PG_USER"):
         PostgreConfig.from_env(load_env=False)
 
 
