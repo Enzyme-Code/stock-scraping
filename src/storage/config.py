@@ -41,7 +41,7 @@ class PostgreConfig:
     def from_env(
         cls,
         env_file: Optional[Union[str, Path]] = None,
-        prefix: str = "POSTGRES_",
+        prefix: str = "PG_",
         load_env: bool = True,
     ) -> "PostgreConfig":
         """從環境變數（或指定 .env 檔案）建立 PostgreConfig。
