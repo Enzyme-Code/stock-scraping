@@ -47,8 +47,10 @@ class DatabaseConnector(ABC):
         update_columns: Optional[Sequence[str]] = None,
         schema: Optional[str] = None,
         batch_size: Optional[int] = None,
+        only_if_changed: bool = True,
+        merge_jsonb_columns: Sequence[str] = (),
     ) -> int:
-        """批次寫入 list[dict] 並於衝突鍵重複時更新欄位（Upsert）。"""
+        """批次新增或更新，預設跳過內容相同的資料，回傳實際新增與更新的總筆數。"""
 
     @abstractmethod
     def transaction(self) -> AbstractContextManager[Any]:

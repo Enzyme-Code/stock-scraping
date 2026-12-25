@@ -122,11 +122,16 @@ class PostgreSQLConnector(DatabaseConnector):
         update_columns: Optional[Sequence[str]] = None,
         schema: Optional[str] = None,
         batch_size: Optional[int] = None,
+        only_if_changed: bool = True,
+        merge_jsonb_columns: Sequence[str] = (),
     ) -> int:
         """批次寫入 list[dict]，衝突時依 conflict_columns 執行 DO UPDATE 或 DO NOTHING。
 
         - 若 `update_columns` 為 `None`，自動更新所有非衝突欄位（若全部皆為衝突欄位則改為 `DO NOTHING`）。
         - 若 `update_columns` 為空序列 `[]`，則固定執行 `ON CONFLICT (...) DO NOTHING`。
+        - 若 `only_if_changed` 為 `True`（預設），`DO UPDATE` 會加上 `IS DISTINCT FROM` 條件，
+          僅在至少一個目標欄位有實際變動時才寫入並觸發 `updated_at` 更新。
+        - `merge_jsonb_columns` 指定的 JSONB 物件會保留未傳入的頂層鍵，並以合併結果判斷異動。
         - 支援傳入 `schema` 或 `table="schema.table"` 形式；所有識別字皆以 `psycopg.sql.Identifier` 跳脫。
         """
         if not records:
@@ -167,14 +172,35 @@ class PostgreSQLConnector(DatabaseConnector):
                 )
             target_update_columns = list(update_columns)
 
+        merge_columns = set(merge_jsonb_columns)
+        if not merge_columns.issubset(target_update_columns):
+            raise ValueError("merge_jsonb_columns must be a subset of update_columns")
+
         if target_update_columns:
-            assignments = sql.SQL(", ").join(
-                sql.SQL("{col} = EXCLUDED.{col}").format(col=sql.Identifier(col))
-                for col in target_update_columns
-            )
-            conflict_action = sql.SQL("DO UPDATE SET {assignments}").format(
-                assignments=assignments
-            )
+            assignments = []
+            existing_cols = []
+            new_values = []
+            for col in target_update_columns:
+                ident = sql.Identifier(col)
+                existing = sql.SQL("{}.{}").format(table_ident, ident)
+                value = sql.SQL("EXCLUDED.{}").format(ident)
+                if col in merge_columns:
+                    value = sql.SQL("(COALESCE({}, '{{}}'::jsonb) || {})").format(existing, value)
+                assignments.append(sql.SQL("{} = {}").format(ident, value))
+                existing_cols.append(existing)
+                new_values.append(value)
+
+            separator = sql.SQL(", ")
+            conflict_action = sql.SQL("DO UPDATE SET {}").format(separator.join(assignments))
+            if only_if_changed:
+                comparison = (
+                    " WHERE {} IS DISTINCT FROM {}"
+                    if len(target_update_columns) == 1
+                    else " WHERE ({}) IS DISTINCT FROM ({})"
+                )
+                conflict_action += sql.SQL(comparison).format(
+                    separator.join(existing_cols), separator.join(new_values)
+                )
         else:
             conflict_action = sql.SQL("DO NOTHING")
 
@@ -191,15 +217,16 @@ class PostgreSQLConnector(DatabaseConnector):
             action=conflict_action,
         )
 
+        written = 0
+        size = batch_size or len(records)
         with self._get_connection() as conn:
             with conn.cursor() as cur:
-                if batch_size is None:
-                    cur.executemany(query, records)
-                else:
-                    for start in range(0, len(records), batch_size):
-                        cur.executemany(query, records[start : start + batch_size])
+                for start in range(0, len(records), size):
+                    cur.executemany(query, records[start : start + size])
+                    # 每次 executemany 會重設 rowcount，跳過的資料不計入。
+                    written += cur.rowcount
 
-        return len(records)
+        return written
 
     @staticmethod
     def _build_table_identifier(table: str, schema: Optional[str]) -> sql.Identifier:
