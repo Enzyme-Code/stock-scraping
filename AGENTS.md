@@ -131,7 +131,7 @@ stock-scraping/
 | 檔案 | Schema | 資料表 | Primary Key（對應 `upsert_many`） | 對應資料來源 / 說明 |
 | --- | --- | --- | --- | --- |
 | `sql/000_common_functions.sql` | `info` / `market` / `fundamental` / `public` | `public.set_updated_at()` | — | 建立三大 Schema 與共用 `updated_at` 觸發器函式 |
-| `sql/001_create_stocks_list.sql` | `info` | `info.stocks_list` | `(id)`（`symbol` 為 `UNIQUE`） | `TwseClient.get_list`；含 `display_name JSONB`、`is_active`、`is_tradable`、`priority` |
+| `sql/001_create_stocks_list.sql` | `info` | `info.stocks_list` | `(id)`（`symbol` 為 `UNIQUE`） | `TwseClient.get_list` + `MopsClient.get_list`；含 `exchange`（`TWSE`/`TPEX`/`ESB`）、`display_name JSONB`、`is_active`、`is_tradable`、`priority` |
 | `sql/002_create_company_profiles.sql` | `info` | `info.company_profiles` | `(symbol_id)` | `MopsClient.get_company_info`（排除 00 開頭 ETF） |
 | `sql/003_create_stock_prices.sql` | `market` | `market.stock_prices` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_stock_price`（保留 `open`/`high`/`low`/`close`/`volume`/`value`） |
 | `sql/004_create_institutional_investors.sql` | `market` | `market.institutional_investors` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_institutional_investors`（僅存原始買賣股數） |
@@ -178,7 +178,7 @@ stock-scraping/
 
 | Pipeline 目錄 | 對應資料表 | 預設篩選與業務慣例 |
 | --- | --- | --- |
-| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf")`；以 OpenCC 寫入 `display_name`（`zh-TW`、`zh-CN`）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
+| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf")`；將 `market` 正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`）；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
 | `src/pipelines/company_profiles/` | `info.company_profiles` | 固定僅同步 `type = 'stock'`；支援 `--only-missing` 補抓缺漏公司 |
 | `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf")`；自動分派 TWSE/TPEx（略過興櫃），僅保留 OHLCV + `value` |
 | `src/pipelines/institutional_investors/` | `market.institutional_investors` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
