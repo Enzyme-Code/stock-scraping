@@ -65,6 +65,80 @@ def test_tpex_get_stock_price_returns_cleaned_list_of_dicts():
     assert data[1]["price_change"] == -0.15
 
 
+def test_tpex_get_stock_price_handles_early_starred_roc_date():
+    """驗證 TpexClient.get_stock_price() 能正確解析早期帶有星號尾碼的民國日期（如 '84/12/26*'）。"""
+    sample_json = {
+        "tables": [
+            {
+                "data": [
+                    ["84/12/26*", "12", "300", "25.00", "25.50", "24.80", "25.10", "+0.10", "5"]
+                ]
+            }
+        ]
+    }
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.json.return_value = sample_json
+    mock_session.request.return_value = mock_response
+
+    client = TpexClient(session=mock_session, sleep_range=(0.0, 0.0))
+    data = client.get_stock_price(symbol="5306", date="1995-12-01")
+    assert len(data) == 1
+    assert data[0]["date"] == "1995-12-26"
+
+
+def test_tpex_get_daily_stock_prices_parses_shares_and_exright_marker():
+    """驗證 TpexClient.get_daily_stock_prices()：成交股數/金額不乘 1000、支援除息標記並略過無成交標的。"""
+    sample_json = {
+        "tables": [
+            {
+                "fields": [
+                    "代號", "名稱", "收盤", "漲跌", "開盤", "最高", "最低",
+                    "均價", "成交股數", "成交金額(元)", "成交筆數",
+                ],
+                "data": [
+                    [
+                        "5347", "世界", "113.00", "-0.50 ", "115.00", "115.50", "112.00",
+                        "113.38", "3,496,732", "396,453,065", "2,257",
+                    ],
+                    [
+                        "2230", "泰茂", "24.70", "除息 ", "25.65", "25.65", "24.50",
+                        "24.82", "191,936", "4,764,269", "181",
+                    ],
+                    [
+                        "020001", "無成交", " ---", "--- ", "---", "---", "---",
+                        "27.27", "0", "0", "0",
+                    ],
+                ],
+            }
+        ]
+    }
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.json.return_value = sample_json
+    mock_session.request.return_value = mock_response
+
+    client = TpexClient(session=mock_session, sleep_range=(0.0, 0.0))
+    data = client.get_daily_stock_prices(date="2026-07-01")
+
+    assert len(data) == 2
+    assert data[0] == {
+        "symbol": "5347",
+        "date": "2026-07-01",
+        "volume": 3496732,
+        "value": 396453065,
+        "open": 115.0,
+        "high": 115.5,
+        "low": 112.0,
+        "close": 113.0,
+        "price_change": -0.5,
+        "transaction": 2257,
+    }
+    assert data[1]["symbol"] == "2230"
+    assert data[1]["price_change"] == 0.0
+    assert data[1]["volume"] == 191936
+
+
 def test_tpex_get_institutional_investors_returns_cleaned_list_of_dicts():
     """驗證 TpexClient.get_institutional_investors() 正確回傳三大法人明細 list[dict] (排除小計/合計)。"""
     sample_json = {
@@ -380,6 +454,8 @@ def test_tpex_client_error_handler_invalid_params_and_retries():
         client.get_stock_price(symbol="6118", date="20261001")
     with pytest.raises(ValueError):
         client.get_stock_price(symbol="", date="2026-10-01")
+    with pytest.raises(ValueError):
+        client.get_daily_stock_prices(date="2007/04/23")
     with pytest.raises(ValueError):
         client.get_institutional_investors(date="20261106")
     with pytest.raises(ValueError):

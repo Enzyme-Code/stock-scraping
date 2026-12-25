@@ -133,7 +133,7 @@ stock-scraping/
 | `sql/000_common_functions.sql` | `info` / `market` / `fundamental` / `public` | `public.set_updated_at()` | — | 建立三大 Schema 與共用 `updated_at` 觸發器函式 |
 | `sql/001_create_stocks_list.sql` | `info` | `info.stocks_list` | `(id)`（`symbol` 為 `UNIQUE`） | `TwseClient.get_list` + `MopsClient.get_list`；含 `exchange`（`TWSE`/`TPEX`/`ESB`）、`display_name JSONB`、`is_active`、`is_tradable`、`priority` |
 | `sql/002_create_company_profiles.sql` | `info` | `info.company_profiles` | `(symbol_id)` | `MopsClient.get_company_info`（排除 00 開頭 ETF） |
-| `sql/003_create_stock_prices.sql` | `market` | `market.stock_prices` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_stock_price`（保留 `open`/`high`/`low`/`close`/`volume`/`value`） |
+| `sql/003_create_stock_prices.sql` | `market` | `market.stock_prices` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_daily_stock_prices`（全市場日行情 `MI_INDEX` / `dailyQuotes`）與 `get_stock_price`（個股月行情 `STOCK_DAY` / `tradingStock`）；保留 `open`/`high`/`low`/`close`/`volume`/`value` |
 | `sql/004_create_institutional_investors.sql` | `market` | `market.institutional_investors` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_institutional_investors`（僅存原始買賣股數） |
 | `sql/005_create_margin_trading.sql` | `market` | `market.margin_trading` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_margin_trading`（僅存原始融資融券與借券數據） |
 | `sql/006_create_broker_trading.sql` | `market` | `market.broker_trading` | `(symbol_id, date, side, broker_name)` | `YahooClient.get_broker_trading`（僅存原始買賣股數） |
@@ -180,7 +180,7 @@ stock-scraping/
 | --- | --- | --- |
 | `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf")`；將 `market` 正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`）；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
 | `src/pipelines/company_profiles/` | `info.company_profiles` | 固定僅同步 `type = 'stock'`；支援 `--only-missing` 補抓缺漏公司 |
-| `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf")`；自動分派 TWSE/TPEx（略過興櫃），僅保留 OHLCV + `value` |
+| `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf")`、`--mode auto`（未指定 `--symbols` 採全市場日行情 `MI_INDEX` / `dailyQuotes`，指定 `--symbols` 採個股月行情 `STOCK_DAY` / `tradingStock`）；略過興櫃，僅保留 OHLCV + `value` |
 | `src/pipelines/institutional_investors/` | `market.institutional_investors` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
 | `src/pipelines/margin_trading/` | `market.margin_trading` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
 | `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf")`；僅支援當日排行，僅存原始買賣股數 |

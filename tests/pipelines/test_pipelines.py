@@ -196,7 +196,51 @@ def test_sync_company_profiles_only_missing_and_exact_columns():
     assert "symbol" not in record
 
 
-def test_sync_stock_prices_dispatches_markets_and_filters_range():
+def test_sync_stock_prices_daily_mode_default_and_skip_existing():
+    db = _FakeDB(
+        stocks=[
+            {"id": 1, "symbol": "2330", "exchange": "TWSE", "type": "stock", "priority": 0},
+            {"id": 2, "symbol": "6118", "exchange": "TPEX", "type": "stock", "priority": 0},
+            {"id": 3, "symbol": "7701", "exchange": "ESB", "type": "stock", "priority": 0},
+        ]
+    )
+    db.existing_dates = {"2026-10-01"}
+    twse = MagicMock()
+    twse.get_daily_stock_prices.return_value = [
+        {"symbol": "2330", "date": "2026-10-02", "open": 100, "high": 105, "low": 99, "close": 102, "volume": 1000, "value": 102000, "price_change": 2, "transaction": 50},
+        {"symbol": "9999", "date": "2026-10-02", "open": 10, "high": 11, "low": 9, "close": 10.5, "volume": 100, "value": 1050, "price_change": 0.5, "transaction": 1},
+    ]
+    tpex = MagicMock()
+    tpex.get_daily_stock_prices.return_value = [
+        {"symbol": "6118", "date": "2026-10-02", "open": 16, "high": 17, "low": 16, "close": 16.5, "volume": 500, "value": 8250, "price_change": 0.5, "transaction": 10},
+    ]
+
+    written = sync_stock_prices(
+        db,
+        start_date="2026-10-01",
+        end_date="2026-10-02",
+        skip_existing=True,
+        twse_client=twse,
+        tpex_client=tpex,
+    )
+    assert written == 2
+    twse.get_daily_stock_prices.assert_called_once_with(date="2026-10-02")
+    tpex.get_daily_stock_prices.assert_called_once_with(date="2026-10-02")
+    assert set(db.upserts[0]["records"][0].keys()) == {
+        "symbol_id",
+        "date",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "value",
+    }
+    assert {r["symbol_id"] for r in db.upserts[0]["records"]} == {1, 2}
+    assert db.upserts[0]["conflict_columns"] == ["symbol_id", "date"]
+
+
+def test_sync_stock_prices_symbol_mode_dispatches_markets_and_filters_range():
     db = _FakeDB(
         stocks=[
             {"id": 1, "symbol": "2330", "exchange": "TWSE", "type": "stock", "priority": 0},
@@ -218,6 +262,7 @@ def test_sync_stock_prices_dispatches_markets_and_filters_range():
         db,
         start_date="2026-10-01",
         end_date="2026-10-03",
+        symbols=["2330", "6118", "7701"],
         twse_client=twse,
         tpex_client=tpex,
     )

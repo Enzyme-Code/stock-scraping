@@ -84,6 +84,112 @@ def test_twse_get_stock_price_returns_cleaned_list_of_dicts():
     }
 
 
+def test_twse_get_daily_stock_prices_parses_mi_index_signs_and_skips_untraded():
+    """驗證 TwseClient.get_daily_stock_prices() 正確解析 MI_INDEX 的正負號、除權息 X 標記與略過無成交標的。"""
+    sample_json = {
+        "stat": "OK",
+        "date": "20040211",
+        "tables": [
+            {"title": "價格指數", "fields": ["指數", "收盤指數"], "data": [["發行量加權股價指數", "6,500"]]},
+            {
+                "title": "093年02月11日 每日收盤行情(全部(不含權證、牛熊證、可展延牛熊證))",
+                "fields": [
+                    "證券代號",
+                    "證券名稱",
+                    "成交股數",
+                    "成交筆數",
+                    "成交金額",
+                    "開盤價",
+                    "最高價",
+                    "最低價",
+                    "收盤價",
+                    "漲跌(+/-)",
+                    "漲跌價差",
+                ],
+                "data": [
+                    [
+                        "1101",
+                        "台泥",
+                        "44,990,547",
+                        "5,708",
+                        "875,661,311",
+                        "19.90",
+                        "19.90",
+                        "19.10",
+                        "19.30",
+                        "<p style= color:green>-</p>",
+                        "0.40",
+                    ],
+                    [
+                        "2330",
+                        "台積電",
+                        "20,000,000",
+                        "5,000",
+                        "1,200,000,000",
+                        "59.50",
+                        "60.50",
+                        "59.00",
+                        "60.00",
+                        "<p style= color:red>+</p>",
+                        "0.50",
+                    ],
+                    [
+                        "1469",
+                        "理隆",
+                        "42,001",
+                        "25",
+                        "798,017",
+                        "18.30",
+                        "19.10",
+                        "18.20",
+                        "18.20",
+                        "<p>X</p>",
+                        "0.00",
+                    ],
+                    [
+                        "9999",
+                        "無成交測試",
+                        "0",
+                        "0",
+                        "0",
+                        "--",
+                        "--",
+                        "--",
+                        "--",
+                        " ",
+                        "0.00",
+                    ],
+                ],
+            },
+        ],
+    }
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.json.return_value = sample_json
+    mock_session.request.return_value = mock_response
+
+    client = TwseClient(session=mock_session, sleep_range=(0.0, 0.0))
+    data = client.get_daily_stock_prices(date="2004-02-11")
+
+    assert len(data) == 3
+    assert data[0] == {
+        "symbol": "1101",
+        "date": "2004-02-11",
+        "volume": 44990547,
+        "value": 875661311,
+        "open": 19.9,
+        "high": 19.9,
+        "low": 19.1,
+        "close": 19.3,
+        "price_change": -0.4,
+        "transaction": 5708,
+    }
+    assert data[1]["symbol"] == "2330"
+    assert data[1]["price_change"] == 0.5
+    assert data[2]["symbol"] == "1469"
+    assert data[2]["price_change"] == 0.0
+
+
 def test_twse_get_institutional_investors_returns_cleaned_list_of_dicts():
     """驗證 TwseClient.get_institutional_investors() 正確回傳三大法人明細 list[dict] (排除小計/合計)。"""
     sample_json = {
@@ -408,6 +514,8 @@ def test_twse_client_error_handler_invalid_params_and_retries():
         client.get_stock_price(symbol="2330", date="20261028")
     with pytest.raises(ValueError):
         client.get_stock_price(symbol="   ", date="2026-10-28")
+    with pytest.raises(ValueError):
+        client.get_daily_stock_prices(date="2004/02/11")
     with pytest.raises(ValueError):
         client.get_institutional_investors(date="2026/11/06")
     with pytest.raises(ValueError):

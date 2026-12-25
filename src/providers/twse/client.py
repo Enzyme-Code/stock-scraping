@@ -29,7 +29,7 @@ class Client(Base):
 
     def get_stock_price(self, symbol: str, date: str) -> List[Dict[str, Any]]:
         """
-        取得指定上市股票於該日期所屬月份的各日成交資訊 (STOCK_DAY)。
+        取得指定上市股票於該日期所屬月份的各日成交資訊 (STOCK_DAY，最早自 2010-01-04 起)。
 
         Args:
             symbol: 上市股票代號，例如 '2330'。
@@ -39,6 +39,18 @@ class Client(Base):
             清洗後的個股日成交資訊 list[dict]。
         """
         return self._get_stock_price(symbol=symbol, date=date)
+
+    def get_daily_stock_prices(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定交易日的全市場上市個股每日收盤行情 (MI_INDEX，最早自 2004-02-11 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-10-28')。
+
+        Returns:
+            清洗後的當日全市場上市個股日成交資訊 list[dict]。
+        """
+        return self._get_daily_stock_prices(date=date)
 
     def get_institutional_investors(self, date: str) -> List[Dict[str, Any]]:
         """

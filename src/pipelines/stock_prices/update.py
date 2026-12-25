@@ -1,15 +1,24 @@
 """同步個股日成交資訊（OHLCV + 成交金額）至 market.stock_prices。
 
-API 以「單檔 + 所屬月份」回傳整月資料；支援透過 CLI 切換單月更新與區間回補：
+支援兩種抓取模式（預設 `--mode auto`）：
+- 全市場日行情模式（`daily`，未指定 `--symbols` 時自動啟用）：
+  使用 TWSE `MI_INDEX`（自 2004-02-11 起）與 TPEx `dailyQuotes`（自 2007-04-23 起），
+  每個交易日僅需 2 次請求即可更新全市場，支援單日更新與區間回補（自動跳過六日）。
+- 個股月行情模式（`symbol`，指定 `--symbols` 時自動啟用）：
+  使用 TWSE `STOCK_DAY`（自 2010-01-04 起）與 TPEx `tradingStock`（自 1994-01-05 起），
+  適合單一／少數個股回補或補抓 2007 年前上櫃歷史股價。
+
+使用方式：
     python -m src.pipelines.stock_prices.update
+    python -m src.pipelines.stock_prices.update --start-date 2004-02-11 --end-date 2026-12-25 --skip-existing
     python -m src.pipelines.stock_prices.update --date 2026-12-20 --symbols 2330 6118
-    python -m src.pipelines.stock_prices.update --start-date 2026-01-01 --end-date 2026-12-20 --skip-existing
+    python -m src.pipelines.stock_prices.update --symbols 2330 --start-date 2004-02-11 --end-date 2009-12-31 --mode daily
 """
 
 from __future__ import annotations
 
 import argparse
-from typing import Sequence
+from typing import Literal, Sequence
 
 from src.pipelines.utils import (
     add_common_args,
@@ -17,9 +26,12 @@ from src.pipelines.utils import (
     add_market_arg,
     add_symbol_args,
     add_types_arg,
+    attach_symbol_id,
     fetch_existing_dates_by_symbol,
+    fetch_existing_market_dates,
     fetch_target_stocks,
     iter_month_starts,
+    iter_weekdays,
     parse_csv_list,
     resolve_date_mode,
 )
@@ -27,7 +39,13 @@ from src.providers import TpexClient, TwseClient
 from src.storage import DatabaseConnector, DatabaseFactory, PostgreConfig
 from src.utils.logging import LogClient
 
-from ._utils import DEFAULT_PRICE_TYPES, transform_price_rows
+from ._utils import (
+    DEFAULT_PRICE_TYPES,
+    transform_daily_price_rows,
+    transform_price_rows,
+)
+
+ModeLiteral = Literal["auto", "daily", "symbol"]
 
 
 def _fetch_month_prices(
@@ -45,53 +63,174 @@ def _fetch_month_prices(
     return []
 
 
-def sync_stock_prices(
+def _sync_by_daily_market(
     db: DatabaseConnector,
     *,
-    date: str | None = None,
-    start_date: str | None = None,
-    end_date: str | None = None,
-    market: str = "all",
-    types: Sequence[str] | None = DEFAULT_PRICE_TYPES,
-    symbols: Sequence[str] | None = None,
-    only_active: bool = False,
-    only_tradable: bool = False,
-    skip_existing: bool = False,
-    batch_size: int = 1000,
-    dry_run: bool = False,
-    twse_client: TwseClient | None = None,
-    tpex_client: TpexClient | None = None,
-    log: LogClient | None = None,
+    resolved_start: str,
+    resolved_end: str,
+    market: str,
+    targets: Sequence[dict],
+    symbols_specified: bool,
+    skip_existing: bool,
+    batch_size: int,
+    dry_run: bool,
+    twse: TwseClient,
+    tpex: TpexClient,
+    log: LogClient | None,
 ) -> int:
-    """抓取指定月份或日期區間的個股日成交資訊並 upsert 至 market.stock_prices。"""
-    resolved_start, resolved_end = resolve_date_mode(
-        date=date,
-        start_date=start_date,
-        end_date=end_date,
-    )
-    month_dates = iter_month_starts(resolved_start, resolved_end)
-    is_range_mode = start_date is not None
+    """以全市場日行情端點（TWSE MI_INDEX / TPEx dailyQuotes）逐交易日同步。"""
+    target_dates = iter_weekdays(resolved_start, resolved_end)
+    if not target_dates:
+        if log:
+            log.warning(
+                "指定日期區間內無平日交易日，略過",
+                stage="EXTRACT",
+                start_date=resolved_start,
+                end_date=resolved_end,
+            )
+        return 0
 
-    twse = twse_client or TwseClient()
-    tpex = tpex_client or TpexClient()
+    supported_targets = [
+        row for row in targets if str(row["exchange"]).upper() in ("TWSE", "TPEX")
+    ]
+    if not supported_targets:
+        if log:
+            log.warning("查無可同步的上市/上櫃目標標的，略過", stage="EXTRACT")
+        return 0
 
-    type_filter = (
-        None
-        if not types or any(t.strip().lower() == "all" for t in types)
-        else list(types)
-    )
-    targets = fetch_target_stocks(
-        db,
-        market=market,
-        types=type_filter,
-        symbols=symbols,
-        only_active=only_active,
-        only_tradable=only_tradable,
-    )
+    symbol_id_map = {
+        str(row["symbol"]): int(row["id"]) for row in supported_targets
+    }
+
+    if market == "all":
+        present_exchanges = {str(row["exchange"]).upper() for row in supported_targets}
+        markets_to_fetch = tuple(
+            mkt
+            for mkt, exch in (("twse", "TWSE"), ("tpex", "TPEX"))
+            if exch in present_exchanges
+        )
+    else:
+        markets_to_fetch = (market.strip().lower(),)
+
+    existing_dates: set[str] = set()
+    if skip_existing and not symbols_specified:
+        existing_dates = fetch_existing_market_dates(
+            db,
+            "stock_prices",
+            schema="market",
+            start_date=resolved_start,
+            end_date=resolved_end,
+            market=market,
+        )
 
     if log:
         log.info(
-            "開始同步個股日成交資訊",
+            "開始以全市場日行情模式同步個股日成交資訊",
+            stage="EXTRACT",
+            target_count=len(supported_targets),
+            dates=len(target_dates),
+            markets=",".join(markets_to_fetch),
+            start_date=resolved_start,
+            end_date=resolved_end,
+            skip_existing=skip_existing,
+        )
+
+    total_written = 0
+    failed_count = 0
+
+    for target_date in target_dates:
+        if skip_existing and not symbols_specified and target_date in existing_dates:
+            continue
+
+        day_raw: list[dict] = []
+        for mkt in markets_to_fetch:
+            try:
+                rows = (
+                    twse.get_daily_stock_prices(date=target_date)
+                    if mkt == "twse"
+                    else tpex.get_daily_stock_prices(date=target_date)
+                )
+                day_raw.extend(rows)
+            except Exception:
+                failed_count += 1
+                if log:
+                    log.exception(
+                        "抓取全市場日成交資訊失敗",
+                        stage="EXTRACT",
+                        market=mkt,
+                        date=target_date,
+                    )
+
+        if not day_raw:
+            if log:
+                log.warning(
+                    "該日期無日成交資訊（可能休市），略過",
+                    stage="EXTRACT",
+                    date=target_date,
+                )
+            continue
+
+        matched, _ = attach_symbol_id(
+            day_raw, symbol_id_map, log=log if not symbols_specified else None, stage="TRANSFORM"
+        )
+        records = transform_daily_price_rows(matched)
+        if not records:
+            continue
+
+        if dry_run:
+            total_written += len(records)
+            continue
+
+        with db.transaction():
+            written = db.upsert_many(
+                table="stock_prices",
+                schema="market",
+                records=records,
+                conflict_columns=["symbol_id", "date"],
+                batch_size=batch_size,
+            )
+        total_written += written
+
+        if log:
+            log.info(
+                "全市場日成交資訊寫入完成",
+                stage="LOAD",
+                date=target_date,
+                rows=written,
+            )
+
+    if log:
+        log.info(
+            "個股日成交資訊同步結束",
+            stage="LOAD" if not dry_run else "DRY_RUN",
+            mode="daily",
+            rows=total_written,
+            failed_count=failed_count,
+        )
+
+    return total_written
+
+
+def _sync_by_symbol_month(
+    db: DatabaseConnector,
+    *,
+    resolved_start: str,
+    resolved_end: str,
+    is_range_mode: bool,
+    targets: Sequence[dict],
+    skip_existing: bool,
+    batch_size: int,
+    dry_run: bool,
+    twse: TwseClient,
+    tpex: TpexClient,
+    log: LogClient | None,
+) -> int:
+    """以個股月行情端點（TWSE STOCK_DAY / TPEx tradingStock）逐檔逐月同步。"""
+    month_dates = iter_month_starts(resolved_start, resolved_end)
+
+    if log:
+        log.info(
+            "開始以個股月行情模式同步個股日成交資訊",
             stage="EXTRACT",
             target_count=len(targets),
             months=len(month_dates),
@@ -180,11 +319,93 @@ def sync_stock_prices(
         log.info(
             "個股日成交資訊同步結束",
             stage="LOAD" if not dry_run else "DRY_RUN",
+            mode="symbol",
             rows=total_written,
             failed_count=failed_count,
         )
 
     return total_written
+
+
+def sync_stock_prices(
+    db: DatabaseConnector,
+    *,
+    date: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    market: str = "all",
+    types: Sequence[str] | None = DEFAULT_PRICE_TYPES,
+    symbols: Sequence[str] | None = None,
+    mode: ModeLiteral = "auto",
+    only_active: bool = False,
+    only_tradable: bool = False,
+    skip_existing: bool = False,
+    batch_size: int = 1000,
+    dry_run: bool = False,
+    twse_client: TwseClient | None = None,
+    tpex_client: TpexClient | None = None,
+    log: LogClient | None = None,
+) -> int:
+    """抓取指定日期或日期區間的個股日成交資訊並 upsert 至 market.stock_prices。"""
+    if mode not in ("auto", "daily", "symbol"):
+        raise ValueError(
+            f"Invalid mode '{mode}'. Expected one of: 'auto', 'daily', 'symbol'."
+        )
+
+    resolved_start, resolved_end = resolve_date_mode(
+        date=date,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    is_range_mode = start_date is not None
+
+    twse = twse_client or TwseClient()
+    tpex = tpex_client or TpexClient()
+
+    type_filter = (
+        None
+        if not types or any(t.strip().lower() == "all" for t in types)
+        else list(types)
+    )
+    targets = fetch_target_stocks(
+        db,
+        market=market,
+        types=type_filter,
+        symbols=symbols,
+        only_active=only_active,
+        only_tradable=only_tradable,
+    )
+
+    effective_mode = ("symbol" if symbols else "daily") if mode == "auto" else mode
+    if effective_mode == "daily":
+        return _sync_by_daily_market(
+            db,
+            resolved_start=resolved_start,
+            resolved_end=resolved_end,
+            market=market,
+            targets=targets,
+            symbols_specified=bool(symbols),
+            skip_existing=skip_existing,
+            batch_size=batch_size,
+            dry_run=dry_run,
+            twse=twse,
+            tpex=tpex,
+            log=log,
+        )
+
+    return _sync_by_symbol_month(
+        db,
+        resolved_start=resolved_start,
+        resolved_end=resolved_end,
+        is_range_mode=is_range_mode,
+        targets=targets,
+        skip_existing=skip_existing,
+        batch_size=batch_size,
+        dry_run=dry_run,
+        twse=twse,
+        tpex=tpex,
+        log=log,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -195,6 +416,16 @@ def build_parser() -> argparse.ArgumentParser:
     add_market_arg(parser, choices=("all", "twse", "tpex"), default="all")
     add_types_arg(parser, default=DEFAULT_PRICE_TYPES)
     add_symbol_args(parser)
+    parser.add_argument(
+        "--mode",
+        choices=("auto", "daily", "symbol"),
+        default="auto",
+        help=(
+            "Fetch strategy: 'daily' uses market-wide MI_INDEX/dailyQuotes, "
+            "'symbol' uses per-stock monthly STOCK_DAY/tradingStock, "
+            "'auto' picks 'symbol' when --symbols is given else 'daily' (default: auto)."
+        ),
+    )
     add_common_args(parser)
     return parser
 
@@ -216,6 +447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     market=args.market,
                     types=types,
                     symbols=symbols,
+                    mode=args.mode,
                     only_active=args.only_active,
                     only_tradable=args.only_tradable,
                     skip_existing=args.skip_existing,

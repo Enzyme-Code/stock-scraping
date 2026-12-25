@@ -24,6 +24,9 @@ class Base(BaseProvider):
     TRADING_STOCK_URL: str = (
         "https://www.tpex.org.tw/www/zh-tw/afterTrading/tradingStock"
     )
+    DAILY_QUOTES_URL: str = (
+        "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes"
+    )
     INSTI_DAILY_URL: str = (
         "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade"
     )
@@ -123,6 +126,92 @@ class Base(BaseProvider):
         query_date = format_iso_date(date, "%Y/%m/01")
         raw_json = self._fetch_stock_price_json(symbol=cleaned_symbol, query_date=query_date)
         return self._parse_stock_price(data=raw_json, symbol=cleaned_symbol)
+
+    def _fetch_daily_stock_prices_json(self, query_date: str) -> Dict[str, Any]:
+        """發送 GET 請求至 TPEx dailyQuotes API 取得指定日期全市場上櫃收盤行情 JSON。"""
+        params = {
+            "date": query_date,
+            "id": "",
+            "response": "json",
+        }
+        response = self._request("GET", self.DAILY_QUOTES_URL, params=params)
+        return response.json()
+
+    def _parse_daily_stock_prices(
+        self, data: Dict[str, Any], iso_date: str
+    ) -> List[Dict[str, Any]]:
+        """
+        解析 TPEx dailyQuotes JSON（全市場上櫃每日收盤行情）並清洗為 list[dict] 格式。
+        注意：dailyQuotes 原始欄位即為「成交股數（股）」與「成交金額（元）」，不需乘以 1000。
+        除權息當日「漲跌」欄可能標示為 '除息' / '除權' / '除權息'，此時漲跌價差視為 0.0。
+        """
+        tables = data.get("tables")
+        if not isinstance(tables, list) or not tables:
+            return []
+
+        first_table = tables[0]
+        if not isinstance(first_table, dict):
+            return []
+
+        rows = first_table.get("data")
+        if not isinstance(rows, list):
+            return []
+
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 11:
+                continue
+
+            symbol = clean_text(row[0])
+            close_p = to_float(row[2])
+            raw_change_text = clean_text(str(row[3] or ""))
+            change = to_float(raw_change_text)
+            if change is None and any(
+                marker in raw_change_text for marker in ("除", "X", "x")
+            ):
+                change = 0.0
+            open_p = to_float(row[4])
+            high_p = to_float(row[5])
+            low_p = to_float(row[6])
+            volume = to_int(row[8])
+            value = to_int(row[9])
+            transaction = to_int(row[10])
+
+            if (
+                not symbol
+                or volume is None
+                or value is None
+                or open_p is None
+                or high_p is None
+                or low_p is None
+                or close_p is None
+                or change is None
+                or transaction is None
+            ):
+                continue
+
+            item = StockPriceItem(
+                symbol=symbol,
+                date=iso_date,
+                volume=volume,
+                value=value,
+                open=open_p,
+                high=high_p,
+                low=low_p,
+                close=close_p,
+                price_change=change,
+                transaction=transaction,
+            )
+            results.append(item.to_dict())
+
+        return results
+
+    def _get_daily_stock_prices(self, date: str) -> List[Dict[str, Any]]:
+        """抓取並解析指定交易日的全市場上櫃個股日成交資訊 (dailyQuotes，最早自 2007-04-23 起)。"""
+        query_date = format_iso_date(date, "%Y/%m/%d")
+        iso_date = format_iso_date(date, "%Y-%m-%d")
+        raw_json = self._fetch_daily_stock_prices_json(query_date=query_date)
+        return self._parse_daily_stock_prices(data=raw_json, iso_date=iso_date)
 
     def _fetch_institutional_investors_json(self, query_date: str) -> Dict[str, Any]:
         """發送 GET 請求至 TPEx insti/dailyTrade API 取得指定日期的三大法人買賣超日報 JSON。"""
