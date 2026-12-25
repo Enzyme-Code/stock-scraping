@@ -1,0 +1,441 @@
+from contextlib import contextmanager
+from typing import Any
+from unittest.mock import MagicMock
+
+from psycopg.types.json import Jsonb
+
+from src.pipelines.broker_trading import sync_broker_trading
+from src.pipelines.company_profiles import sync_company_profiles
+from src.pipelines.exright_dividends import sync_exright_dividends
+from src.pipelines.financial_metrics import sync_financial_metrics
+from src.pipelines.financial_metrics._utils import DEFAULT_METRICS, compute_cumulative_eps
+from src.pipelines.institutional_investors import sync_institutional_investors
+from src.pipelines.margin_trading import sync_margin_trading
+from src.pipelines.stock_list import sync_stock_list
+from src.pipelines.stock_prices import sync_stock_prices
+from src.providers.mops_fin.model import VALID_COMPARE_ITEMS
+
+
+class _FakeDB:
+    """輕量級 Fake DatabaseConnector，記錄 upsert_many 呼叫與回傳預設查詢結果。"""
+
+    def __init__(self, stocks: list[dict[str, Any]] | None = None) -> None:
+        self.stocks = stocks or [
+            {"id": 1, "symbol": "2330", "exchange": "TWSE", "type": "stock", "priority": 0},
+            {"id": 2, "symbol": "6118", "exchange": "TPEX", "type": "stock", "priority": 0},
+        ]
+        self.existing_profile_ids: set[int] = set()
+        self.existing_dates: set[str] = set()
+        self.upserts: list[dict[str, Any]] = []
+
+    @contextmanager
+    def transaction(self):
+        yield self
+
+    def execute(self, query: Any, params: Any = None):
+        sql_str = str(query)
+        if "FROM info.stocks_list" in sql_str:
+            rows = list(self.stocks)
+            if params and "exchanges" in params:
+                rows = [r for r in rows if r["exchange"] in params["exchanges"]]
+            if params and "types" in params:
+                rows = [r for r in rows if r["type"] in params["types"]]
+            if params and "symbols" in params:
+                rows = [r for r in rows if r["symbol"] in params["symbols"]]
+            return rows
+        if "FROM info.company_profiles" in sql_str:
+            return [{"symbol_id": sid} for sid in sorted(self.existing_profile_ids)]
+        if "SELECT DISTINCT" in sql_str or "SELECT date FROM market.stock_prices" in sql_str:
+            return [{"date": d} for d in sorted(self.existing_dates)]
+        return []
+
+    def upsert_many(
+        self,
+        table: str,
+        records: list[dict[str, Any]],
+        conflict_columns: list[str],
+        update_columns: Any = None,
+        schema: str | None = None,
+        batch_size: int | None = None,
+        merge_jsonb_columns: tuple[str, ...] = (),
+    ) -> int:
+        self.upserts.append(
+            {
+                "schema": schema,
+                "table": table,
+                "records": list(records),
+                "merge_jsonb_columns": merge_jsonb_columns,
+                "conflict_columns": list(conflict_columns),
+                "update_columns": list(update_columns) if update_columns is not None else None,
+            }
+        )
+        return len(records)
+
+
+def test_sync_stock_list_filters_default_types_and_preserves_priority():
+    db = _FakeDB()
+    twse = MagicMock()
+    twse.get_list.return_value = [
+        {
+            "symbol": "2330",
+            "name": "台積電",
+            "type": "stock",
+            "isin_code": "TW0002330008",
+            "listing_date": "1994-09-05",
+            "market": "上市",
+            "industry": "半導體業",
+            "cfi_code": "ESVUFR",
+        },
+        {
+            "symbol": "0050",
+            "name": "元大台灣50",
+            "type": "etf",
+            "isin_code": "TW0000050004",
+            "listing_date": "2003-06-30",
+            "market": "上市",
+            "industry": None,
+            "cfi_code": "CEOGEU",
+        },
+        {
+            "symbol": "030001",
+            "name": "某權證",
+            "type": "warrant",
+            "isin_code": "TW23030001",
+            "listing_date": "2026-01-01",
+            "market": "上市",
+            "industry": None,
+            "cfi_code": "RWSCCA",
+        },
+    ]
+
+    mops = MagicMock()
+    mops.get_list.side_effect = [
+        [{"symbol": "2330", "company_english_abbreviation": "TSMC"}],
+        [],
+        [],
+    ]
+
+    written = sync_stock_list(db, client=twse, mops_client=mops)
+    assert written == 2
+    assert len(db.upserts) == 1
+    # 確認 market='all' 只抓 twse/tpex/esb，不抓 pub
+    assert [c.kwargs["market"] for c in mops.get_list.call_args_list] == [
+        "twse",
+        "tpex",
+        "esb",
+    ]
+    call = db.upserts[0]
+    assert (call["schema"], call["table"]) == ("info", "stocks_list")
+    assert call["conflict_columns"] == ["symbol"]
+    assert "exchange" in call["update_columns"]
+    assert "priority" not in call["update_columns"]
+    assert "is_tradable" not in call["update_columns"]
+    assert call["records"][0]["priority"] == 0
+    assert call["records"][0]["exchange"] == "TWSE"
+    assert isinstance(call["records"][0]["display_name"], Jsonb)
+    assert call["merge_jsonb_columns"] == ("display_name",)
+    assert call["records"][0]["display_name"].obj == {
+        "zh-TW": "台積電",
+        "zh-CN": "台积电",
+        "en": "TSMC",
+    }
+    # ETF 不在 MOPS 列表中，不填入空的 en（搭配 merge_jsonb_columns 保留其他來源英文）
+    assert call["records"][1]["display_name"].obj == {"zh-TW": "元大台灣50", "zh-CN": "元大台湾50"}
+
+
+def test_stock_list_mops_failure_degrades_gracefully():
+    db = _FakeDB()
+    twse = MagicMock()
+    twse.get_list.return_value = [
+        {
+            "symbol": "2330",
+            "name": "台積電",
+            "type": "stock",
+            "isin_code": "TW0002330008",
+            "listing_date": "1994-09-05",
+            "market": "上市",
+            "industry": "半導體業",
+            "cfi_code": "ESVUFR",
+        }
+    ]
+    mops = MagicMock()
+    mops.get_list.side_effect = RuntimeError("MOPS timeout")
+
+    written = sync_stock_list(db, market="twse", client=twse, mops_client=mops)
+    assert written == 1
+    assert db.upserts[0]["records"][0]["exchange"] == "TWSE"
+    assert db.upserts[0]["records"][0]["display_name"].obj == {
+        "zh-TW": "台積電",
+        "zh-CN": "台积电",
+    }
+
+
+def test_stock_list_missing_name_does_not_overwrite_translations():
+    db = _FakeDB()
+    twse = MagicMock()
+    twse.get_list.return_value = [{"symbol": "2330", "name": None, "type": "stock", "market": "上市"}]
+    sync_stock_list(db, include_english=False, client=twse)
+    assert db.upserts[0]["records"][0]["display_name"].obj == {}
+
+
+def test_sync_company_profiles_only_missing_and_exact_columns():
+    db = _FakeDB()
+    db.existing_profile_ids = {2}
+    mops = MagicMock()
+    mops.get_company_info.return_value = [
+        {"symbol": "2330", "company_abbreviation": "台積電", "capital_amount": 259327332420, "extra_ignored": "x"}
+    ]
+
+    written = sync_company_profiles(db, only_missing=True, client=mops)
+    assert written == 1
+    mops.get_company_info.assert_called_once_with(symbol="2330")
+    record = db.upserts[0]["records"][0]
+    assert record["symbol_id"] == 1
+    assert record["company_abbreviation"] == "台積電"
+    assert "extra_ignored" not in record
+    assert "symbol" not in record
+
+
+def test_sync_stock_prices_dispatches_markets_and_filters_range():
+    db = _FakeDB(
+        stocks=[
+            {"id": 1, "symbol": "2330", "exchange": "TWSE", "type": "stock", "priority": 0},
+            {"id": 2, "symbol": "6118", "exchange": "TPEX", "type": "stock", "priority": 0},
+            {"id": 3, "symbol": "7701", "exchange": "ESB", "type": "stock", "priority": 0},
+        ]
+    )
+    twse = MagicMock()
+    twse.get_stock_price.return_value = [
+        {"symbol": "2330", "date": "2026-10-01", "open": 100, "high": 105, "low": 99, "close": 102, "volume": 1000, "value": 102000, "price_change": 2, "transaction": 50},
+        {"symbol": "2330", "date": "2026-10-05", "open": 102, "high": 106, "low": 101, "close": 104, "volume": 2000, "value": 208000, "price_change": 2, "transaction": 60},
+    ]
+    tpex = MagicMock()
+    tpex.get_stock_price.return_value = [
+        {"symbol": "6118", "date": "2026-10-02", "open": 16, "high": 17, "low": 16, "close": 16.5, "volume": 500, "value": 8250, "price_change": 0.5, "transaction": 10},
+    ]
+
+    written = sync_stock_prices(
+        db,
+        start_date="2026-10-01",
+        end_date="2026-10-03",
+        twse_client=twse,
+        tpex_client=tpex,
+    )
+    assert written == 2
+    assert set(db.upserts[0]["records"][0].keys()) == {
+        "symbol_id",
+        "date",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "value",
+    }
+    assert db.upserts[0]["conflict_columns"] == ["symbol_id", "date"]
+
+
+def test_sync_institutional_investors_and_skip_existing():
+    db = _FakeDB()
+    db.existing_dates = {"2026-12-18"}
+    twse = MagicMock()
+    twse.get_institutional_investors.return_value = [
+        {
+            "symbol": "2330",
+            "name": "台積電",
+            "date": "2026-12-21",
+            "foreign_buy": 100,
+            "foreign_sell": 50,
+            "foreign_dealer_buy": 0,
+            "foreign_dealer_sell": 0,
+            "trust_buy": 10,
+            "trust_sell": 5,
+            "dealer_self_buy": 2,
+            "dealer_self_sell": 1,
+            "dealer_hedge_buy": 3,
+            "dealer_hedge_sell": 4,
+        }
+    ]
+    tpex = MagicMock()
+    tpex.get_institutional_investors.return_value = []
+
+    written = sync_institutional_investors(
+        db,
+        start_date="2026-12-18",
+        end_date="2026-12-21",
+        skip_existing=True,
+        twse_client=twse,
+        tpex_client=tpex,
+    )
+    assert written == 1
+    # 2026-12-18 skipped, Sat/Sun skipped -> only 2026-12-21 called
+    twse.get_institutional_investors.assert_called_once_with(date="2026-12-21")
+    rec = db.upserts[0]["records"][0]
+    assert "name" not in rec and "symbol" not in rec
+    assert rec["symbol_id"] == 1
+
+
+def test_sync_margin_trading_strips_name_and_symbol():
+    db = _FakeDB()
+    twse = MagicMock()
+    twse.get_margin_trading.return_value = [
+        {
+            "symbol": "2330",
+            "name": "台積電",
+            "date": "2026-12-21",
+            "margin_buy": 1000,
+            "margin_sell": 500,
+            "margin_cash_repay": 0,
+            "margin_prev_balance": 10000,
+            "margin_balance": 10500,
+            "margin_limit": 50000,
+            "short_buy": 0,
+            "short_sell": 0,
+            "short_stock_repay": 0,
+            "short_prev_balance": 100,
+            "short_balance": 100,
+            "short_limit": 5000,
+            "offset": 0,
+            "sbl_prev_balance": 0,
+            "sbl_sell": 0,
+            "sbl_repay": 0,
+            "sbl_adjust": 0,
+            "sbl_balance": 0,
+            "sbl_limit": 10000,
+        }
+    ]
+    tpex = MagicMock()
+    tpex.get_margin_trading.return_value = []
+
+    written = sync_margin_trading(db, date="2026-12-21", twse_client=twse, tpex_client=tpex)
+    assert written == 1
+    rec = db.upserts[0]["records"][0]
+    assert rec["symbol_id"] == 1
+    assert "offset" in rec
+    assert "name" not in rec
+
+
+def test_sync_broker_trading_maps_columns_and_conflict_keys():
+    db = _FakeDB()
+    yahoo = MagicMock()
+    yahoo.get_broker_trading.side_effect = [
+        [
+            {
+                "symbol": "2330",
+                "date": "2026-12-21",
+                "side": "buy",
+                "rank": 1,
+                "broker_name": "凱基台北",
+                "buy_volume": 5000,
+                "sell_volume": 1000,
+            }
+        ],
+        [],
+    ]
+
+    written = sync_broker_trading(db, client=yahoo)
+    assert written == 1
+    rec = db.upserts[0]["records"][0]
+    assert rec["symbol_id"] == 1
+    assert set(rec.keys()) == {
+        "symbol_id",
+        "date",
+        "side",
+        "rank",
+        "broker_name",
+        "buy_volume",
+        "sell_volume",
+    }
+    assert db.upserts[0]["conflict_columns"] == ["symbol_id", "date", "side", "broker_name"]
+
+
+def test_financial_metrics_defaults_all_34_and_computes_cumulative_eps():
+    assert set(DEFAULT_METRICS) == VALID_COMPARE_ITEMS
+    assert len(DEFAULT_METRICS) == 34
+
+    cum = compute_cumulative_eps(
+        [
+            {"symbol_id": 1, "date": "2026-04-01", "metric": "EPS", "value": 10.5},
+            {"symbol_id": 1, "date": "2026-01-01", "metric": "EPS", "value": 8.2},
+            {"symbol_id": 1, "date": "2026-07-01", "metric": "EPS", "value": 11.3},
+            {"symbol_id": 1, "date": "2025-10-01", "metric": "EPS", "value": 9.0},
+        ]
+    )
+    assert cum == [
+        {"symbol_id": 1, "date": "2025-10-01", "metric": "CUMULATIVE_EPS", "value": 9.0},
+        {"symbol_id": 1, "date": "2026-01-01", "metric": "CUMULATIVE_EPS", "value": 8.2},
+        {"symbol_id": 1, "date": "2026-04-01", "metric": "CUMULATIVE_EPS", "value": 18.7},
+        {"symbol_id": 1, "date": "2026-07-01", "metric": "CUMULATIVE_EPS", "value": 30.0},
+    ]
+
+    db = _FakeDB()
+    mops_fin = MagicMock()
+    mops_fin.get_dataset.return_value = [
+        {"symbol": "2330", "date": "2026-01-01", "value": 10.0},
+        {"symbol": "2330", "date": "2026-04-01", "value": 12.0},
+    ]
+    written = sync_financial_metrics(
+        db,
+        metrics=["EPS"],
+        include_cumulative_eps=True,
+        client=mops_fin,
+    )
+    # 2 quarterly EPS + 2 CUMULATIVE_EPS
+    assert written == 4
+    metrics_written = {r["metric"] for r in db.upserts[0]["records"]}
+    assert metrics_written == {"EPS", "CUMULATIVE_EPS"}
+
+
+def test_sync_exright_dividends_single_day_vs_range_mode():
+    db = _FakeDB()
+    twse = MagicMock()
+    twse.get_exright_announcements.return_value = [
+        {
+            "symbol": "2330",
+            "name": "台積電",
+            "date": "2026-12-25",
+            "ex_type": "息",
+            "stock_dividend_ratio": None,
+            "cash_increase_ratio": None,
+            "subscription_price": None,
+            "cash_dividend": 4.5,
+        }
+    ]
+    twse.get_stock_dividend.return_value = [
+        {
+            "symbol": "2330",
+            "name": "台積電",
+            "date": "2026-12-21",
+            "ex_type": "息",
+            "before_close": 1000.0,
+            "reference_price": 995.5,
+            "right_and_dividend_value": 4.5,
+            "limit_up": 1095.0,
+            "limit_down": 896.0,
+            "opening_reference_price": 995.5,
+            "ex_dividend_reference_price": 995.5,
+        }
+    ]
+    tpex = MagicMock()
+    tpex.get_exright_announcements.return_value = []
+    tpex.get_stock_dividend.return_value = []
+
+    single_summary = sync_exright_dividends(
+        db,
+        date="2026-12-21",
+        twse_client=twse,
+        tpex_client=tpex,
+    )
+    assert single_summary == {"announcements": 1, "results": 1}
+
+    db.upserts.clear()
+    range_summary = sync_exright_dividends(
+        db,
+        start_date="2026-01-01",
+        end_date="2026-12-21",
+        twse_client=twse,
+        tpex_client=tpex,
+    )
+    # Range mode defaults to backfilling results only
+    assert range_summary == {"announcements": 0, "results": 1}
+    assert db.upserts[0]["table"] == "exright_results"

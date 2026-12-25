@@ -11,18 +11,29 @@ stock-scraping/
 ├── sql/                     # PostgreSQL Schema 與建表 DDL (Single Source of Truth)
 ├── scripts/                 # 資料庫初始化等維運腳本 (例如 init_db.py)
 ├── tests/                   # Pytest 自動化測試目錄
+│   ├── pipelines/           # Pipeline 與共用工具測試 (test_pipelines.py, test_utils.py)
 │   ├── providers/           # 各 Provider 對應的單元與整合測試 (test_<provider>.py)
 │   ├── scripts/             # 維運腳本測試 (test_init_db.py)
 │   ├── storage/             # 資料庫連線器測試 (test_postgres.py)
 │   └── utils/               # 共用工具測試 (test_logging.py)
 └── src/
-    ├── pipelines/           # 資料處理與篩選流程 (決定要存取或過濾哪些欄位/類別)
+    ├── pipelines/           # 資料處理與篩選流程 (統一採 <name>/{__init__.py, _utils.py, update.py})
+    │   ├── __init__.py      # 保持精簡，不預先匯入各子模組以避免 CLI 載入多餘依賴
+    │   ├── utils/           # 跨 Pipeline 共用工具 (cli.py, dates.py, db.py, translation.py)
+    │   ├── stock_list/      # 證券清單同步 -> info.stocks_list
+    │   ├── company_profiles/# 公司基本資訊同步 -> info.company_profiles
+    │   ├── stock_prices/    # 個股日成交資訊同步 -> market.stock_prices
+    │   ├── institutional_investors/ # 三大法人買賣超同步 -> market.institutional_investors
+    │   ├── margin_trading/  # 融資融券與借券同步 -> market.margin_trading
+    │   ├── broker_trading/  # 主力分點進出排行同步 -> market.broker_trading
+    │   ├── financial_metrics/       # 季報財務指標同步 -> fundamental.financial_metrics
+    │   └── exright_dividends/       # 除權息預告與結果同步 -> fundamental.exright_*
     ├── storage/             # 資料輸出與持久化層 (PostgreSQL Connector 等匯出邏輯)
     │   ├── __init__.py      # 匯出 DatabaseConnector, DatabaseFactory, PostgreConfig, PostgreSQLConnector
     │   ├── base.py          # 定義 DatabaseConnector 抽象介面與 QueryParams
     │   ├── config.py        # 定義 PostgreConfig (含 from_env()，預設前綴 PG_)
     │   ├── factory.py       # 定義 DatabaseFactory
-    │   └── postgres.py      # 定義 PostgreSQLConnector (ConnectionPool, transaction, upsert_many)
+    │   └── postgres.py      # 定義 PostgreSQLConnector (ConnectionPool, transaction, upsert_many 支援 only_if_changed / merge_jsonb_columns)
     ├── utils/               # 全專案通用工具
     │   ├── __init__.py
     │   └── logging/         # Pipeline 專用輕量級 Log 系統 (logger.py, base.py, client.py)
@@ -120,12 +131,12 @@ stock-scraping/
 | 檔案 | Schema | 資料表 | Primary Key（對應 `upsert_many`） | 對應資料來源 / 說明 |
 | --- | --- | --- | --- | --- |
 | `sql/000_common_functions.sql` | `info` / `market` / `fundamental` / `public` | `public.set_updated_at()` | — | 建立三大 Schema 與共用 `updated_at` 觸發器函式 |
-| `sql/001_create_stocks_list.sql` | `info` | `info.stocks_list` | `(id)`（`symbol` 為 `UNIQUE`） | `TwseClient.get_list`；含 `display_name JSONB`、`is_active`、`is_tradable`、`priority` |
+| `sql/001_create_stocks_list.sql` | `info` | `info.stocks_list` | `(id)`（`symbol` 為 `UNIQUE`） | `TwseClient.get_list` + `MopsClient.get_list`；含 `exchange`（`TWSE`/`TPEX`/`ESB`）、`display_name JSONB`、`is_active`、`is_tradable`、`priority` |
 | `sql/002_create_company_profiles.sql` | `info` | `info.company_profiles` | `(symbol_id)` | `MopsClient.get_company_info`（排除 00 開頭 ETF） |
 | `sql/003_create_stock_prices.sql` | `market` | `market.stock_prices` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_stock_price`（保留 `open`/`high`/`low`/`close`/`volume`/`value`） |
 | `sql/004_create_institutional_investors.sql` | `market` | `market.institutional_investors` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_institutional_investors`（僅存原始買賣股數） |
 | `sql/005_create_margin_trading.sql` | `market` | `market.margin_trading` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_margin_trading`（僅存原始融資融券與借券數據） |
-| `sql/006_create_broker_trading.sql` | `market` | `market.broker_trading` | `(symbol_id, date, side, broker_name)` | `YahooClient.get_broker_trading`（僅存原始買賣股數，預留 `avg_price`） |
+| `sql/006_create_broker_trading.sql` | `market` | `market.broker_trading` | `(symbol_id, date, side, broker_name)` | `YahooClient.get_broker_trading`（僅存原始買賣股數） |
 | `sql/007_create_financial_metrics.sql` | `fundamental` | `fundamental.financial_metrics` | `(symbol_id, date, metric)` | `MopsFinClient`（長表設計，存季報 EPS、累計 EPS、NAV 等指標） |
 | `sql/008_create_exright_dividends.sql` | `fundamental` | `fundamental.exright_announcements`、`fundamental.exright_results` | `(symbol_id, date, ex_type)` | `TwseClient` / `TpexClient.get_exright_announcements` & `get_stock_dividend` |
 
@@ -150,20 +161,57 @@ stock-scraping/
 
 ---
 
-## 5. 測試與驗證規範 (Pytest)
+## 5. Pipeline 層設計規範
 
-1. **Provider 完成後必須通過 `pytest` 測試**
-   - 每當新增或修改任何 Provider 時，必須在 `tests/providers/test_<provider>.py` 撰寫或更新對應的 `pytest` 測試案例，並實際執行 `pytest` 確保全數通過後才算完成開發。
-   - **僅測試 `Client` 對外公開方法**：因為 `Client` 直接繼承 `Base`，測試時只需呼叫 `<Provider>Client` 的公開方法即可（`base.py` 內部私有方法、`handler` 與 `providers/utils` 皆不需額外獨立測試）。
-2. **必測項目（僅針對 Client 回吐資料與 Error Handler）**
+### 5.1 目錄與職責分離 (Three-File Pattern)
+每個 Pipeline 獨立一個目錄（`src/pipelines/<pipeline_name>/`），固定分為以下三個檔案：
+1. **`__init__.py`**：僅匯出核心公開函式（例如 `sync_stock_prices`）。`src/pipelines/__init__.py` 本身**保持精簡**，不預先匯入各子模組，避免執行單一 CLI 時多餘載入 `OpenCC` 或非必要 Provider。
+2. **`_utils.py`**：存放僅專屬於該 Pipeline 的資料轉換函式、欄位常數與計算邏輯（如 `transform_*`、`compute_cumulative_eps`）。
+3. **`update.py`**：封裝核心 `sync_<name>(db, ...)` 函式與 CLI 入口（`build_parser()`、`main()`），支援 `python -m src.pipelines.<name>.update ...` 執行。
+- **跨 Pipeline 共用邏輯**統一集中於 `src/pipelines/utils/`：
+  - `cli.py`：共用 CLI 參數（`--env-file`、`--log-level`、`--batch-size`、`--dry-run`、`--market`、`--types`、`--symbols`、`--date` / `--start-date` / `--end-date` / `--skip-existing`）。
+  - `dates.py`：台灣時區（`Asia/Taipei` / `UTC+8` fallback）的 `today_taipei()`、`iter_weekdays()`、`iter_month_starts()`。
+  - `db.py`：`fetch_target_stocks()`（依 `priority DESC, id ASC`）、`fetch_symbol_id_map()`、`attach_symbol_id()` 與已存在日期查詢。
+  - `translation.py`：以 `OpenCC` 進行繁簡中文轉換（`to_simplified()`、`to_traditional()`）。
+
+### 5.2 Pipeline 對照表與執行慣例
+
+| Pipeline 目錄 | 對應資料表 | 預設篩選與業務慣例 |
+| --- | --- | --- |
+| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf")`；將 `market` 正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`）；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
+| `src/pipelines/company_profiles/` | `info.company_profiles` | 固定僅同步 `type = 'stock'`；支援 `--only-missing` 補抓缺漏公司 |
+| `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf")`；自動分派 TWSE/TPEx（略過興櫃），僅保留 OHLCV + `value` |
+| `src/pipelines/institutional_investors/` | `market.institutional_investors` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
+| `src/pipelines/margin_trading/` | `market.margin_trading` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
+| `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf")`；僅支援當日排行，僅存原始買賣股數 |
+| `src/pipelines/financial_metrics/` | `fundamental.financial_metrics` | 固定僅同步 `type = 'stock'`；預設抓取全部 34 項 `VALID_COMPARE_ITEMS` 並自動依年度累計計算 `CUMULATIVE_EPS`（可用 `--no-cumulative-eps` 關閉） |
+| `src/pipelines/exright_dividends/` | `fundamental.exright_announcements`、`fundamental.exright_results` | 支援 `--target`（`all`/`announcements`/`results`）；區間模式（`--start-date`）預設僅回補 `exright_results` |
+
+- **統一入口模式**：不另拆 `history.py`，一律由 `update.py` 透過 `--date`（單日/單月）與 `--start-date` / `--end-date`（區間回補）切換執行模式。
+- **避免無效重寫**：寫入資料庫統一呼叫 `db.upsert_many()`（預設 `only_if_changed=True`，以 `IS DISTINCT FROM` 判斷欄位確有變動才實際 `UPDATE` 與觸發 `updated_at`）。
+- **日誌整合**：每個 Pipeline 的 `main()` 皆透過 `with LogClient("<pipeline_name>") as log:` 寫入當日日誌與集中錯誤檔。
+
+---
+
+## 6. 測試與驗證規範 (Pytest)
+
+1. **所有模組變更完成後必須通過 `pytest` 測試**
+   - 依模組對應放置測試檔案，執行 `pytest tests -v` 確認全數通過後才算完成開發：
+     - `tests/providers/test_<provider>.py`：各外部資料源 Provider 測試。
+     - `tests/pipelines/`（`test_pipelines.py`、`test_utils.py`）：各 Pipeline 轉換、篩選、參數解析與 DB `upsert_many` 呼叫驗證（搭配 mock Client 與 Fake DB）。
+     - `tests/storage/test_postgres.py`：`PostgreConfig`、`DatabaseFactory`、`PostgreSQLConnector`（含 `transaction`、`upsert_many` 的 `only_if_changed` / `merge_jsonb_columns`）。
+     - `tests/scripts/test_init_db.py`：`sql/` 建表檔結構檢查與 `init_db` 執行行為測試。
+     - `tests/utils/test_logging.py`：`LogClient` 格式、隔離與錯誤檔測試。
+2. **Provider 測試規範（僅測試 `Client` 對外公開方法）**
+   - 因為 `Client` 直接繼承 `Base`，測試時只需呼叫 `<Provider>Client` 的公開方法即可（`base.py` 內部私有方法、`handler` 與 `providers/utils` 皆不需額外獨立測試）。
    - **Client 回吐資料驗證**：驗證呼叫 `<Provider>Client` 的公開方法能正確回傳 `list[dict]`，且欄位符合 `model.py` 定義、日期為 `YYYY-MM-DD` ISO 格式、空值或隱藏欄位（如 `isHidden=True`）已正確處理。
    - **Error Handler 驗證**：驗證對 `<Provider>Client` 傳入非法參數或發生連線/HTTP 錯誤時，重試機制與例外拋出行為符合預期。
 
 ---
 
-## 6. Git Commit 與 Pull Request (PR) 規範
+## 7. Git Commit 與 Pull Request (PR) 規範
 
-### 6.1 Commit 訊息規範 (Conventional Commits)
+### 7.1 Commit 訊息規範 (Conventional Commits)
 - 一律遵循國際通用的 **Conventional Commits** 格式，使用**英文小寫**與**祈使句（現在式原形動詞）**撰寫：
   ```text
   <type>: <short summary in English>
@@ -177,7 +225,7 @@ stock-scraping/
   - `chore`: 套件依賴、設定檔或專案雜項更新
 - **拆分原則**：若一次調整涵蓋多個獨立功能層（如「共用模型/工具」、「Provider 實作」、「單元測試」），應按邏輯拆分為多個獨立 Commit，保持每個 Commit 職責單一。
 
-### 6.2 Pull Request (PR) 規範
+### 7.2 Pull Request (PR) 規範
 - **PR 標題 (Title)**：採用與 Commit 相同的 Conventional Commits 英文格式（例如 `feat: add TWSE & TPEx stock price providers and pytest unit tests`）。
 - **PR 內容 (Body)**：一律以**簡短英文條列敘述**為主，直接列出本次變更重點與對應檔案路徑，不需冗長描述。
 - **PR 內容標準範例 (Template)**：

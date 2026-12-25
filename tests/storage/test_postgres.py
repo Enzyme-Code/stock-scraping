@@ -233,6 +233,7 @@ def test_executemany_empty_skips_db_call():
 
 def test_upsert_many_builds_do_update_sql_and_runs_executemany():
     pool, _, cursor = _make_mock_pool()
+    cursor.rowcount = 2
     connector = PostgreSQLConnector(_make_config())
     connector._pool = pool
 
@@ -255,9 +256,62 @@ def test_upsert_many_builds_do_update_sql_and_runs_executemany():
         'INSERT INTO "market"."stock_prices" ("symbol", "date", "close", "volume") '
         "VALUES (%(symbol)s, %(date)s, %(close)s, %(volume)s) "
         'ON CONFLICT ("symbol", "date") '
-        'DO UPDATE SET "close" = EXCLUDED."close", "volume" = EXCLUDED."volume"'
+        'DO UPDATE SET "close" = EXCLUDED."close", "volume" = EXCLUDED."volume" '
+        'WHERE ("market"."stock_prices"."close", "market"."stock_prices"."volume") '
+        'IS DISTINCT FROM (EXCLUDED."close", EXCLUDED."volume")'
     )
     assert passed_records == records
+
+
+def test_upsert_many_single_update_column_and_disable_only_if_changed():
+    pool, _, cursor = _make_mock_pool()
+    connector = PostgreSQLConnector(_make_config())
+    connector._pool = pool
+
+    records = [{"symbol": "2330", "close": 1000.0}]
+    connector.upsert_many(
+        table="stock_prices",
+        schema="market",
+        records=records,
+        conflict_columns=["symbol"],
+    )
+    rendered_single = cursor.executemany.call_args[0][0].as_string(None)
+    assert rendered_single.endswith(
+        'DO UPDATE SET "close" = EXCLUDED."close" '
+        'WHERE "market"."stock_prices"."close" IS DISTINCT FROM EXCLUDED."close"'
+    )
+
+    connector.upsert_many(
+        table="stock_prices",
+        schema="market",
+        records=records,
+        conflict_columns=["symbol"],
+        only_if_changed=False,
+    )
+    rendered_unconditional = cursor.executemany.call_args[0][0].as_string(None)
+    assert rendered_unconditional.endswith(
+        'DO UPDATE SET "close" = EXCLUDED."close"'
+    )
+    assert "IS DISTINCT FROM" not in rendered_unconditional
+
+
+def test_upsert_many_compares_merged_jsonb_before_updating():
+    pool, _, cursor = _make_mock_pool()
+    connector = PostgreSQLConnector(_make_config())
+    connector._pool = pool
+    cursor.rowcount = 0
+    records = [{"symbol": "2330", "display_name": {"zh-CN": "台积电"}}]
+    assert connector.upsert_many(
+        "info.stocks_list", records, ["symbol"], merge_jsonb_columns=["display_name"]
+    ) == 0
+    query = cursor.executemany.call_args[0][0].as_string(None)
+    current = '"info"."stocks_list"."display_name"'
+    merged = f"""(COALESCE({current}, '{{}}'::jsonb) || EXCLUDED."display_name")"""
+    assert query.endswith(
+        f'DO UPDATE SET "display_name" = {merged} WHERE {current} IS DISTINCT FROM {merged}'
+    )
+    with pytest.raises(ValueError, match="merge_jsonb_columns"):
+        connector.upsert_many("stocks", records, ["symbol"], merge_jsonb_columns=["symbol"])
 
 
 def test_upsert_many_supports_do_nothing_and_schema_qualified_table():
@@ -280,6 +334,8 @@ def test_upsert_many_supports_do_nothing_and_schema_qualified_table():
 
 def test_upsert_many_supports_batch_size():
     pool, _, cursor = _make_mock_pool()
+    affected = iter([2, 0, 1])
+    cursor.executemany.side_effect = lambda *_: setattr(cursor, "rowcount", next(affected))
     connector = PostgreSQLConnector(_make_config())
     connector._pool = pool
 
@@ -291,7 +347,7 @@ def test_upsert_many_supports_batch_size():
         batch_size=2,
     )
 
-    assert count == 5
+    assert count == 3
     assert cursor.executemany.call_count == 3
     batch_sizes = [len(call[0][1]) for call in cursor.executemany.call_args_list]
     assert batch_sizes == [2, 2, 1]

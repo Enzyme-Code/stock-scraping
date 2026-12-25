@@ -1,7 +1,105 @@
 from dataclasses import dataclass
-from typing import Dict, Optional, Set
+from typing import Dict, List, Literal, Optional, Set, Tuple
 
 from ..handler.model import BaseModel
+
+MopsMarketLiteral = Literal["all", "twse", "tpex", "esb", "pub", "sii", "otc", "rotc"]
+
+# 市場參數 -> [(MOPS TYPEK 代碼, 對應的 market_name)]
+MOPS_MARKET_MAP: Dict[str, List[Tuple[str, str]]] = {
+    "all": [
+        ("sii", "上市公司"),
+        ("otc", "上櫃公司"),
+        ("rotc", "興櫃公司"),
+        ("pub", "公開發行公司"),
+    ],
+    "twse": [("sii", "上市公司")],
+    "sii": [("sii", "上市公司")],
+    "tpex": [("otc", "上櫃公司")],
+    "otc": [("otc", "上櫃公司")],
+    "esb": [("rotc", "興櫃公司")],
+    "rotc": [("rotc", "興櫃公司")],
+    "pub": [("pub", "公開發行公司")],
+}
+
+
+def resolve_mops_markets(market: MopsMarketLiteral) -> List[Tuple[str, str]]:
+    """將傳入的 market 參數解析為 (TYPEK, market_name) 清單。"""
+    key = str(market).strip().lower()
+    if key in MOPS_MARKET_MAP:
+        return MOPS_MARKET_MAP[key]
+    raise ValueError(
+        f"Invalid market '{market}'. Expected one of: "
+        "'all', 'twse', 'tpex', 'esb', 'pub', 'sii', 'otc', 'rotc'"
+    )
+
+
+# MOPS t51sb01 彙總表 HTML 表頭（去除空白後）-> MopsCompanyInfo 欄位名稱對照表
+SUMMARY_HEADER_MAPPING: Dict[str, str] = {
+    "公司代號": "symbol",
+    "公司名稱": "company_name",
+    "公司簡稱": "company_abbreviation",
+    "產業類別": "industry_category",
+    "外國企業註冊地國": "foreign_company_register_place",
+    "住址": "address",
+    "營利事業統一編號": "enterprise_unified_number",
+    "董事長": "chairman",
+    "總經理": "president",
+    "發言人": "spokesperson",
+    "發言人職稱": "spokesperson_title",
+    "代理發言人": "sub_spokesperson",
+    "總機電話": "telephone",
+    "成立日期": "establish_date",
+    "上市日期": "listing_date",
+    "上櫃日期": "otc_date",
+    "興櫃日期": "rotc_date",
+    "公開發行日期": "publish_date",
+    "普通股每股面額": "common_stock_price",
+    "實收資本額(元)": "capital_amount",
+    "已發行普通股數或TDR原發行股數": "common_stock_amount",
+    "私募普通股(股)": "private_stock_amount",
+    "特別股(股)": "special_stock_amount",
+    "編製財務報告類型": "report_type",
+    "普通股盈餘分派或虧損撥補頻率": "common_stock_distribute",
+    "普通股年度(含第4季或後半年度)現金股息及紅利決議層級": "common_stock_level",
+    "股票過戶機構": "stock_transfer_agency",
+    "過戶電話": "transfer_agency_telephone",
+    "過戶地址": "transfer_address",
+    "簽證會計師事務所": "accounting_office",
+    "簽證會計師1": "accounting_1",
+    "簽證會計師2": "accounting_2",
+    "英文簡稱": "company_english_abbreviation",
+    "英文通訊地址": "english_address_street",
+    "傳真機號碼": "fax_number",
+    "電子郵件信箱": "email",
+    "公司網址": "internet_address",
+    "投資人關係聯絡人": "investor_liaison",
+    "投資人關係聯絡人職稱": "investor_liaison_title",
+    "投資人關係聯絡電話": "investor_liaison_telephone",
+    "投資人關係聯絡電子郵件": "investor_liaison_email",
+    "公司網站內利害關係人專區網址": "mops_url_2",
+    "公司網站內公司治理資訊專區網址": "corporate_governance_link",
+}
+
+# t51sb01 彙總表需要解析為日期 / 整數 / 浮點數的 MopsCompanyInfo 欄位名稱
+SUMMARY_DATE_ATTRS: Set[str] = {
+    "establish_date",
+    "publish_date",
+    "listing_date",
+    "otc_date",
+    "rotc_date",
+}
+
+SUMMARY_INT_ATTRS: Set[str] = {
+    "capital_amount",
+    "common_stock_amount",
+    "private_stock_amount",
+    "special_stock_amount",
+}
+
+SUMMARY_FLOAT_ATTRS: Set[str] = {
+    "common_stock_price",
+}
 
 
 # MOPS t05st03 API 欄位名稱 (isHidden=False) -> 模型欄位名稱對照表

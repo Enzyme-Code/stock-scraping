@@ -10,7 +10,6 @@ CREATE TABLE IF NOT EXISTS market.broker_trading (
     broker_name     VARCHAR(100)   NOT NULL,
     buy_volume      BIGINT         NOT NULL,
     sell_volume     BIGINT         NOT NULL,
-    avg_price       NUMERIC(12, 4),
     created_at      TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
     PRIMARY KEY (symbol_id, date, side, broker_name)
@@ -24,7 +23,6 @@ COMMENT ON COLUMN market.broker_trading.rank IS '該方向買賣超名次（例�
 COMMENT ON COLUMN market.broker_trading.broker_name IS '券商分點名稱（例如 凱基台北、元大-台北）';
 COMMENT ON COLUMN market.broker_trading.buy_volume IS '當日買進股數（單位：股）';
 COMMENT ON COLUMN market.broker_trading.sell_volume IS '當日賣出股數（單位：股）';
-COMMENT ON COLUMN market.broker_trading.avg_price IS '當日成交均價（單位：新台幣元；選填，預留未來資料源擴充）';
 COMMENT ON COLUMN market.broker_trading.created_at IS '資料建立時間';
 COMMENT ON COLUMN market.broker_trading.updated_at IS '資料最後更新時間（由 trigger 自動維護）';
 
