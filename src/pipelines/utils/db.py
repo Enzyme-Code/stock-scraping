@@ -149,6 +149,7 @@ def fetch_existing_market_dates(
 ) -> set[str]:
     """查詢指定市場資料表在日期區間內已存在資料的交易日集合（供 --skip-existing 使用）。"""
     allowed_tables = {
+        ("market", "stock_prices"),
         ("market", "institutional_investors"),
         ("market", "margin_trading"),
         ("fundamental", "exright_results"),

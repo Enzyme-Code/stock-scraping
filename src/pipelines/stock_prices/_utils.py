@@ -41,3 +41,18 @@ def transform_price_rows(
             item[col] = row.get(col)
         records.append(item)
     return records
+
+
+def transform_daily_price_rows(
+    rows: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """將已補上 symbol_id 的全市場日行情資料轉換為 market.stock_prices 格式（保留 OHLCV + value）。"""
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("symbol_id") is None or not row.get("date"):
+            continue
+        item: dict[str, Any] = {"symbol_id": int(row["symbol_id"])}
+        for col in PRICE_COLUMNS:
+            item[col] = row.get(col)
+        records.append(item)
+    return records
