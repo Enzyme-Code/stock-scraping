@@ -22,7 +22,7 @@ class Client(Base):
                           'ROE', 'ROA', 'DebtRatio' 等）。
 
         Returns:
-            清洗後的歷季財務指標 list[dict]（季度已轉為季底 ISO 日期 YYYY-MM-DD）。
+            清洗後的歷季財務指標 list[dict]（季度已轉為季初 ISO 日期 YYYY-MM-DD，例如 2026Q3 -> 2026-07-01）。
         """
         return self._get_dataset(symbols=symbols, compare_item=compare_item)
 

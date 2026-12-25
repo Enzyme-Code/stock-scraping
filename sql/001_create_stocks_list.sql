@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS info.stocks_list (
 COMMENT ON TABLE info.stocks_list IS '上市/上櫃/興櫃證券清單主表（ISIN 一覽表）';
 COMMENT ON COLUMN info.stocks_list.id IS '內部主鍵 ID（供其他資料表作為 symbol_id 外鍵關聯）';
 COMMENT ON COLUMN info.stocks_list.symbol IS '證券代號（唯一鍵，例如 2330、0050）';
-COMMENT ON COLUMN info.stocks_list.display_name IS '多語系顯示名稱 JSONB（例如 {"zh-TW": "台積電", "en": "TSMC"}）';
+COMMENT ON COLUMN info.stocks_list.display_name IS '多語系顯示名稱 JSONB（例如 {"zh-TW": "台積電", "zh-CN": "台积电", "en": "TSMC"}）';
 COMMENT ON COLUMN info.stocks_list.type IS '證券商品類別（stock、etf、etn、warrant、preferred_stock、innovation_board、tdr、reit、abs）';
 COMMENT ON COLUMN info.stocks_list.isin_code IS '國際證券辨識號碼（ISIN Code）';
 COMMENT ON COLUMN info.stocks_list.listing_date IS '上市、上櫃或興櫃掛牌日期';
