@@ -1,0 +1,190 @@
+"""跨 Pipeline 共用的資料庫查詢與 symbol_id 轉換工具。"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+
+from src.storage import DatabaseConnector
+from src.utils.logging import LogClient
+
+MARKET_TO_LABEL: dict[str, str] = {
+    "twse": "上市",
+    "tpex": "上櫃",
+    "esb": "興櫃",
+}
+
+MARKET_LABELS: dict[str, list[str]] = {
+    "all": ["上市", "上櫃", "興櫃"],
+    "twse": ["上市"],
+    "tpex": ["上櫃"],
+    "esb": ["興櫃"],
+}
+
+
+def resolve_market_labels(market: str) -> list[str]:
+    """將 CLI market 參數轉換為 info.stocks_list.market 的中文值清單。"""
+    key = market.strip().lower()
+    if key in MARKET_LABELS:
+        return list(MARKET_LABELS[key])
+    raise ValueError(
+        f"Invalid market '{market}'. Expected one of: 'all', 'twse', 'tpex', 'esb'."
+    )
+
+
+def fetch_target_stocks(
+    db: DatabaseConnector,
+    *,
+    market: str = "all",
+    types: Sequence[str] | None = None,
+    symbols: Sequence[str] | None = None,
+    only_active: bool = False,
+    only_tradable: bool = False,
+) -> list[dict[str, Any]]:
+    """依 priority DESC, id ASC 查詢 info.stocks_list 待更新股票清單。"""
+    conditions: list[str] = []
+    params: dict[str, Any] = {}
+
+    market_key = market.strip().lower()
+    if market_key != "all":
+        labels = resolve_market_labels(market_key)
+        conditions.append("market = ANY(%(markets)s)")
+        params["markets"] = labels
+
+    if types:
+        conditions.append("type = ANY(%(types)s)")
+        params["types"] = [t.strip() for t in types if t.strip()]
+
+    if symbols:
+        conditions.append("symbol = ANY(%(symbols)s)")
+        params["symbols"] = [s.strip() for s in symbols if s.strip()]
+
+    if only_active:
+        conditions.append("is_active = TRUE")
+
+    if only_tradable:
+        conditions.append("is_tradable = TRUE")
+
+    where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    sql = (
+        "SELECT id, symbol, market, type, priority "
+        f"FROM info.stocks_list {where_clause} "
+        "ORDER BY priority DESC, id ASC"
+    )
+    return db.execute(sql, params or None)
+
+
+def fetch_symbol_id_map(
+    db: DatabaseConnector,
+    *,
+    market: str = "all",
+    types: Sequence[str] | None = None,
+    only_active: bool = False,
+) -> dict[str, int]:
+    """查詢 info.stocks_list 並建立 {symbol: id} 對照表。"""
+    stocks = fetch_target_stocks(
+        db,
+        market=market,
+        types=types,
+        only_active=only_active,
+    )
+    return {str(row["symbol"]): int(row["id"]) for row in stocks}
+
+
+def attach_symbol_id(
+    rows: Sequence[Mapping[str, Any]],
+    symbol_id_map: Mapping[str, int],
+    *,
+    log: LogClient | None = None,
+    stage: str = "TRANSFORM",
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """將每筆資料的 symbol 轉換為 symbol_id；不在主表者略過並回傳遺失代號清單。"""
+    matched: list[dict[str, Any]] = []
+    skipped_symbols: list[str] = []
+    seen_skipped: set[str] = set()
+
+    for row in rows:
+        symbol = str(row.get("symbol", "")).strip()
+        symbol_id = symbol_id_map.get(symbol)
+        if symbol_id is None:
+            if symbol and symbol not in seen_skipped:
+                seen_skipped.add(symbol)
+                skipped_symbols.append(symbol)
+            continue
+
+        item = dict(row)
+        item["symbol_id"] = symbol_id
+        matched.append(item)
+
+    if skipped_symbols and log is not None:
+        sample = ",".join(skipped_symbols[:10])
+        log.warning(
+            "部分證券代號不存在於 info.stocks_list，已略過",
+            stage=stage,
+            skipped_count=len(skipped_symbols),
+            sample=sample,
+        )
+
+    return matched, skipped_symbols
+
+
+def fetch_existing_market_dates(
+    db: DatabaseConnector,
+    table: str,
+    *,
+    schema: str,
+    start_date: str,
+    end_date: str,
+    market: str = "all",
+) -> set[str]:
+    """查詢指定市場資料表在日期區間內已存在資料的交易日集合（供 --skip-existing 使用）。"""
+    allowed_tables = {
+        ("market", "institutional_investors"),
+        ("market", "margin_trading"),
+        ("fundamental", "exright_results"),
+    }
+    if (schema, table) not in allowed_tables:
+        raise ValueError(f"Unsupported table for date lookup: {schema}.{table}")
+
+    params: dict[str, Any] = {
+        "start_date": start_date,
+        "end_date": end_date,
+    }
+    market_key = market.strip().lower()
+    if market_key != "all":
+        labels = resolve_market_labels(market_key)
+        params["markets"] = labels
+        sql = (
+            f"SELECT DISTINCT t.date FROM {schema}.{table} t "
+            "JOIN info.stocks_list s ON s.id = t.symbol_id "
+            "WHERE t.date BETWEEN %(start_date)s AND %(end_date)s "
+            "AND s.market = ANY(%(markets)s)"
+        )
+    else:
+        sql = (
+            f"SELECT DISTINCT date FROM {schema}.{table} "
+            "WHERE date BETWEEN %(start_date)s AND %(end_date)s"
+        )
+
+    rows = db.execute(sql, params)
+    return {str(row["date"]) for row in rows}
+
+
+def fetch_existing_dates_by_symbol(
+    db: DatabaseConnector,
+    *,
+    symbol_id: int,
+    start_date: str,
+    end_date: str,
+) -> set[str]:
+    """查詢單一股票於 market.stock_prices 區間內已存在的日期集合（供回補跳過已抓月份）。"""
+    rows = db.execute(
+        "SELECT date FROM market.stock_prices "
+        "WHERE symbol_id = %(symbol_id)s "
+        "AND date BETWEEN %(start_date)s AND %(end_date)s",
+        {
+            "symbol_id": symbol_id,
+            "start_date": start_date,
+            "end_date": end_date,
+        },
+    )
+    return {str(row["date"]) for row in rows}
