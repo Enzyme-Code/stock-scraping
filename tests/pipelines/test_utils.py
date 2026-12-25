@@ -1,0 +1,81 @@
+import pytest
+
+from src.pipelines.utils import (
+    attach_symbol_id,
+    iter_month_starts,
+    iter_weekdays,
+    parse_csv_list,
+    resolve_date_mode,
+    resolve_market_labels,
+    to_simplified,
+    to_traditional,
+)
+
+
+def test_convert_chinese_stock_names():
+    assert to_simplified("臺積電 (2330) TSMC") == "台积电 (2330) TSMC"
+    assert to_traditional("台积电 (2330) TSMC") == "臺積電 (2330) TSMC"
+
+
+@pytest.mark.parametrize("text", [None, "", "0050", "TSMC"])
+def test_convert_preserves_empty_and_non_chinese_text(text):
+    assert to_simplified(text) == text
+    assert to_traditional(text) == text
+
+
+def test_iter_weekdays_skips_weekends():
+    # 2026-12-18 (Fri) ~ 2026-12-21 (Mon)
+    assert iter_weekdays("2026-12-18", "2026-12-21") == [
+        "2026-12-18",
+        "2026-12-21",
+    ]
+
+
+def test_iter_month_starts_crosses_year_boundary():
+    assert iter_month_starts("2025-11-15", "2026-02-05") == [
+        "2025-11-01",
+        "2025-12-01",
+        "2026-01-01",
+        "2026-02-01",
+    ]
+
+
+def test_resolve_date_mode_variants_and_errors():
+    assert resolve_date_mode(date="2026-12-20", start_date=None, end_date=None) == (
+        "2026-12-20",
+        "2026-12-20",
+    )
+    assert resolve_date_mode(date=None, start_date="2026-01-01", end_date="2026-03-31") == (
+        "2026-01-01",
+        "2026-03-31",
+    )
+
+    with pytest.raises(ValueError, match="Cannot combine"):
+        resolve_date_mode(date="2026-12-20", start_date="2026-01-01", end_date=None)
+
+    with pytest.raises(ValueError, match="--end-date requires --start-date"):
+        resolve_date_mode(date=None, start_date=None, end_date="2026-12-20")
+
+
+def test_parse_csv_list_deduplicates_and_splits_commas():
+    assert parse_csv_list(["2330,2317", "2330", " 6118 "]) == ["2330", "2317", "6118"]
+    assert parse_csv_list(None) is None
+
+
+def test_attach_symbol_id_matches_and_tracks_skipped():
+    rows = [
+        {"symbol": "2330", "value": 1},
+        {"symbol": "9999", "value": 2},
+        {"symbol": "9999", "value": 3},
+        {"symbol": "6118", "value": 4},
+    ]
+    matched, skipped = attach_symbol_id(rows, {"2330": 10, "6118": 20})
+    assert [r["symbol_id"] for r in matched] == [10, 20]
+    assert skipped == ["9999"]
+
+
+def test_resolve_market_labels_validation():
+    assert resolve_market_labels("twse") == ["上市"]
+    assert resolve_market_labels("all") == ["上市", "上櫃", "興櫃"]
+    with pytest.raises(ValueError, match="Invalid market"):
+        resolve_market_labels("crypto")
