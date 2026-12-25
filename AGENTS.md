@@ -136,7 +136,7 @@ stock-scraping/
 | `sql/003_create_stock_prices.sql` | `market` | `market.stock_prices` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_stock_price`（保留 `open`/`high`/`low`/`close`/`volume`/`value`） |
 | `sql/004_create_institutional_investors.sql` | `market` | `market.institutional_investors` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_institutional_investors`（僅存原始買賣股數） |
 | `sql/005_create_margin_trading.sql` | `market` | `market.margin_trading` | `(symbol_id, date)` | `TwseClient` / `TpexClient.get_margin_trading`（僅存原始融資融券與借券數據） |
-| `sql/006_create_broker_trading.sql` | `market` | `market.broker_trading` | `(symbol_id, date, side, broker_name)` | `YahooClient.get_broker_trading`（僅存原始買賣股數，預留 `avg_price`） |
+| `sql/006_create_broker_trading.sql` | `market` | `market.broker_trading` | `(symbol_id, date, side, broker_name)` | `YahooClient.get_broker_trading`（僅存原始買賣股數） |
 | `sql/007_create_financial_metrics.sql` | `fundamental` | `fundamental.financial_metrics` | `(symbol_id, date, metric)` | `MopsFinClient`（長表設計，存季報 EPS、累計 EPS、NAV 等指標） |
 | `sql/008_create_exright_dividends.sql` | `fundamental` | `fundamental.exright_announcements`、`fundamental.exright_results` | `(symbol_id, date, ex_type)` | `TwseClient` / `TpexClient.get_exright_announcements` & `get_stock_dividend` |
 
@@ -183,7 +183,7 @@ stock-scraping/
 | `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf")`；自動分派 TWSE/TPEx（略過興櫃），僅保留 OHLCV + `value` |
 | `src/pipelines/institutional_investors/` | `market.institutional_investors` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
 | `src/pipelines/margin_trading/` | `market.margin_trading` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
-| `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf")`；僅支援當日排行，`avg_price` 填 `None` |
+| `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf")`；僅支援當日排行，僅存原始買賣股數 |
 | `src/pipelines/financial_metrics/` | `fundamental.financial_metrics` | 固定僅同步 `type = 'stock'`；預設抓取全部 34 項 `VALID_COMPARE_ITEMS` 並自動依年度累計計算 `CUMULATIVE_EPS`（可用 `--no-cumulative-eps` 關閉） |
 | `src/pipelines/exright_dividends/` | `fundamental.exright_announcements`、`fundamental.exright_results` | 支援 `--target`（`all`/`announcements`/`results`）；區間模式（`--start-date`）預設僅回補 `exright_results` |
 

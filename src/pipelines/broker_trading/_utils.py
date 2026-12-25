@@ -23,7 +23,6 @@ def transform_broker_rows(
                 "broker_name": row["broker_name"],
                 "buy_volume": row["buy_volume"],
                 "sell_volume": row["sell_volume"],
-                "avg_price": row.get("avg_price"),
             }
         )
     return records

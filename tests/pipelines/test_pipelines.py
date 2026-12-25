@@ -315,7 +315,7 @@ def test_sync_margin_trading_strips_name_and_symbol():
     assert "name" not in rec
 
 
-def test_sync_broker_trading_sets_avg_price_none():
+def test_sync_broker_trading_maps_columns_and_conflict_keys():
     db = _FakeDB()
     yahoo = MagicMock()
     yahoo.get_broker_trading.side_effect = [
@@ -337,7 +337,15 @@ def test_sync_broker_trading_sets_avg_price_none():
     assert written == 1
     rec = db.upserts[0]["records"][0]
     assert rec["symbol_id"] == 1
-    assert rec["avg_price"] is None
+    assert set(rec.keys()) == {
+        "symbol_id",
+        "date",
+        "side",
+        "rank",
+        "broker_name",
+        "buy_volume",
+        "sell_volume",
+    }
     assert db.upserts[0]["conflict_columns"] == ["symbol_id", "date", "side", "broker_name"]
 
 
