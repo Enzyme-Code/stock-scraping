@@ -4,9 +4,10 @@ from src.pipelines.utils import (
     attach_symbol_id,
     iter_month_starts,
     iter_weekdays,
+    normalize_exchange,
     parse_csv_list,
     resolve_date_mode,
-    resolve_market_labels,
+    resolve_exchanges,
     to_simplified,
     to_traditional,
 )
@@ -74,8 +75,12 @@ def test_attach_symbol_id_matches_and_tracks_skipped():
     assert skipped == ["9999"]
 
 
-def test_resolve_market_labels_validation():
-    assert resolve_market_labels("twse") == ["上市"]
-    assert resolve_market_labels("all") == ["上市", "上櫃", "興櫃"]
+def test_resolve_exchanges_and_normalize_exchange():
+    assert resolve_exchanges("twse") == ["TWSE"]
+    assert resolve_exchanges("all") == ["TWSE", "TPEX", "ESB"]
+    assert normalize_exchange("上市") == "TWSE"
+    assert normalize_exchange("上櫃") == "TPEX"
+    assert normalize_exchange("興櫃") == "ESB"
+    assert normalize_exchange("nasdaq") == "NASDAQ"
     with pytest.raises(ValueError, match="Invalid market"):
-        resolve_market_labels("crypto")
+        resolve_exchanges("crypto")

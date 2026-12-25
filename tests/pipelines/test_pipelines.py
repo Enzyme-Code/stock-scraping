@@ -21,8 +21,8 @@ class _FakeDB:
 
     def __init__(self, stocks: list[dict[str, Any]] | None = None) -> None:
         self.stocks = stocks or [
-            {"id": 1, "symbol": "2330", "market": "上市", "type": "stock", "priority": 0},
-            {"id": 2, "symbol": "6118", "market": "上櫃", "type": "stock", "priority": 0},
+            {"id": 1, "symbol": "2330", "exchange": "TWSE", "type": "stock", "priority": 0},
+            {"id": 2, "symbol": "6118", "exchange": "TPEX", "type": "stock", "priority": 0},
         ]
         self.existing_profile_ids: set[int] = set()
         self.existing_dates: set[str] = set()
@@ -36,8 +36,8 @@ class _FakeDB:
         sql_str = str(query)
         if "FROM info.stocks_list" in sql_str:
             rows = list(self.stocks)
-            if params and "markets" in params:
-                rows = [r for r in rows if r["market"] in params["markets"]]
+            if params and "exchanges" in params:
+                rows = [r for r in rows if r["exchange"] in params["exchanges"]]
             if params and "types" in params:
                 rows = [r for r in rows if r["type"] in params["types"]]
             if params and "symbols" in params:
@@ -108,26 +108,73 @@ def test_sync_stock_list_filters_default_types_and_preserves_priority():
         },
     ]
 
-    written = sync_stock_list(db, client=twse)
+    mops = MagicMock()
+    mops.get_list.side_effect = [
+        [{"symbol": "2330", "company_english_abbreviation": "TSMC"}],
+        [],
+        [],
+    ]
+
+    written = sync_stock_list(db, client=twse, mops_client=mops)
     assert written == 2
     assert len(db.upserts) == 1
+    # 確認 market='all' 只抓 twse/tpex/esb，不抓 pub
+    assert [c.kwargs["market"] for c in mops.get_list.call_args_list] == [
+        "twse",
+        "tpex",
+        "esb",
+    ]
     call = db.upserts[0]
     assert (call["schema"], call["table"]) == ("info", "stocks_list")
     assert call["conflict_columns"] == ["symbol"]
+    assert "exchange" in call["update_columns"]
     assert "priority" not in call["update_columns"]
     assert "is_tradable" not in call["update_columns"]
     assert call["records"][0]["priority"] == 0
+    assert call["records"][0]["exchange"] == "TWSE"
     assert isinstance(call["records"][0]["display_name"], Jsonb)
     assert call["merge_jsonb_columns"] == ("display_name",)
-    assert call["records"][0]["display_name"].obj == {"zh-TW": "台積電", "zh-CN": "台积电"}
+    assert call["records"][0]["display_name"].obj == {
+        "zh-TW": "台積電",
+        "zh-CN": "台积电",
+        "en": "TSMC",
+    }
+    # ETF 不在 MOPS 列表中，不填入空的 en（搭配 merge_jsonb_columns 保留其他來源英文）
     assert call["records"][1]["display_name"].obj == {"zh-TW": "元大台灣50", "zh-CN": "元大台湾50"}
+
+
+def test_stock_list_mops_failure_degrades_gracefully():
+    db = _FakeDB()
+    twse = MagicMock()
+    twse.get_list.return_value = [
+        {
+            "symbol": "2330",
+            "name": "台積電",
+            "type": "stock",
+            "isin_code": "TW0002330008",
+            "listing_date": "1994-09-05",
+            "market": "上市",
+            "industry": "半導體業",
+            "cfi_code": "ESVUFR",
+        }
+    ]
+    mops = MagicMock()
+    mops.get_list.side_effect = RuntimeError("MOPS timeout")
+
+    written = sync_stock_list(db, market="twse", client=twse, mops_client=mops)
+    assert written == 1
+    assert db.upserts[0]["records"][0]["exchange"] == "TWSE"
+    assert db.upserts[0]["records"][0]["display_name"].obj == {
+        "zh-TW": "台積電",
+        "zh-CN": "台积电",
+    }
 
 
 def test_stock_list_missing_name_does_not_overwrite_translations():
     db = _FakeDB()
     twse = MagicMock()
-    twse.get_list.return_value = [{"symbol": "2330", "name": None, "type": "stock"}]
-    sync_stock_list(db, client=twse)
+    twse.get_list.return_value = [{"symbol": "2330", "name": None, "type": "stock", "market": "上市"}]
+    sync_stock_list(db, include_english=False, client=twse)
     assert db.upserts[0]["records"][0]["display_name"].obj == {}
 
 
@@ -152,9 +199,9 @@ def test_sync_company_profiles_only_missing_and_exact_columns():
 def test_sync_stock_prices_dispatches_markets_and_filters_range():
     db = _FakeDB(
         stocks=[
-            {"id": 1, "symbol": "2330", "market": "上市", "type": "stock", "priority": 0},
-            {"id": 2, "symbol": "6118", "market": "上櫃", "type": "stock", "priority": 0},
-            {"id": 3, "symbol": "7701", "market": "興櫃", "type": "stock", "priority": 0},
+            {"id": 1, "symbol": "2330", "exchange": "TWSE", "type": "stock", "priority": 0},
+            {"id": 2, "symbol": "6118", "exchange": "TPEX", "type": "stock", "priority": 0},
+            {"id": 3, "symbol": "7701", "exchange": "ESB", "type": "stock", "priority": 0},
         ]
     )
     twse = MagicMock()
