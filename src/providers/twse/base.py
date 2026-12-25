@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional
 from bs4 import BeautifulSoup
 
@@ -31,6 +32,9 @@ class Base(BaseProvider):
 
     ISIN_URL: str = "https://isin.twse.com.tw/isin/C_public.jsp"
     STOCK_DAY_URL: str = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY"
+    DAILY_PRICE_MI_INDEX_URL: str = (
+        "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
+    )
     INSTI_T86_URL: str = "https://www.twse.com.tw/rwd/zh/fund/T86"
     MARGIN_MI_MARGN_URL: str = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
     MARGIN_TWT93U_URL: str = "https://www.twse.com.tw/rwd/zh/marginTrading/TWT93U"
@@ -190,6 +194,117 @@ class Base(BaseProvider):
         query_date = format_iso_date(date, "%Y%m01")
         raw_json = self._fetch_stock_price_json(symbol=cleaned_symbol, query_date=query_date)
         return self._parse_stock_price(data=raw_json, symbol=cleaned_symbol)
+
+    def _fetch_daily_stock_prices_json(self, query_date: str) -> Dict[str, Any]:
+        """發送 GET 請求至 TWSE MI_INDEX API 取得指定日期全市場上市個股收盤行情 JSON。"""
+        params = {
+            "date": query_date,
+            "type": "ALLBUT0999",
+            "response": "json",
+        }
+        response = self._request("GET", self.DAILY_PRICE_MI_INDEX_URL, params=params)
+        return response.json()
+
+    @staticmethod
+    def _parse_mi_index_change(
+        sign_cell: Any, diff_cell: Any
+    ) -> Optional[float]:
+        """
+        解析 MI_INDEX 的漲跌(+/-) (row[9]，常含 HTML 標籤如 '<p style= color:green>-</p>' 或 '<p>X</p>')
+        與漲跌價差 (row[10])，合併為帶正負號的 float。
+        """
+        sign_text = clean_text(re.sub(r"<[^>]+>", "", str(sign_cell or "")))
+        raw_diff = to_float(diff_cell)
+        if raw_diff is None:
+            if "X" in sign_text or "x" in sign_text:
+                return 0.0
+            return None
+
+        if raw_diff == 0:
+            return 0.0
+        if "-" in sign_text:
+            return -abs(raw_diff)
+        return abs(raw_diff)
+
+    def _parse_daily_stock_prices(
+        self, data: Dict[str, Any], iso_date: str
+    ) -> List[Dict[str, Any]]:
+        """解析 TWSE MI_INDEX JSON（全市場每日收盤行情）並清洗為 list[dict] 格式。"""
+        if data.get("stat") != "OK":
+            return []
+
+        tables = data.get("tables")
+        if not isinstance(tables, list):
+            return []
+
+        rows: Optional[List[Any]] = None
+        for table in tables:
+            if not isinstance(table, dict):
+                continue
+            fields = table.get("fields")
+            if (
+                isinstance(fields, list)
+                and "證券代號" in fields
+                and "開盤價" in fields
+            ):
+                table_rows = table.get("data")
+                if isinstance(table_rows, list):
+                    rows = table_rows
+                    break
+
+        if not rows:
+            return []
+
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 11:
+                continue
+
+            symbol = clean_text(row[0])
+            volume = to_int(row[2])
+            transaction = to_int(row[3])
+            value = to_int(row[4])
+            open_p = to_float(row[5])
+            high_p = to_float(row[6])
+            low_p = to_float(row[7])
+            close_p = to_float(row[8])
+            change = self._parse_mi_index_change(row[9], row[10])
+
+            if (
+                not symbol
+                or volume is None
+                or value is None
+                or open_p is None
+                or high_p is None
+                or low_p is None
+                or close_p is None
+                or change is None
+                or transaction is None
+            ):
+                continue
+
+            item = StockPriceItem(
+                symbol=symbol,
+                date=iso_date,
+                volume=volume,
+                value=value,
+                open=open_p,
+                high=high_p,
+                low=low_p,
+                close=close_p,
+                price_change=change,
+                transaction=transaction,
+            )
+            results.append(item.to_dict())
+
+        return results
+
+    def _get_daily_stock_prices(self, date: str) -> List[Dict[str, Any]]:
+        """抓取並解析指定交易日的全市場上市個股日成交資訊 (MI_INDEX，最早自 2004-02-11 起)。"""
+        query_date = format_iso_date(date, "%Y%m%d")
+        iso_date = format_iso_date(date, "%Y-%m-%d")
+        raw_json = self._fetch_daily_stock_prices_json(query_date=query_date)
+        return self._parse_daily_stock_prices(data=raw_json, iso_date=iso_date)
 
     def _fetch_institutional_investors_json(self, query_date: str) -> Dict[str, Any]:
         """發送 GET 請求至 TWSE T86 API 取得指定日期的三大法人買賣超日報 JSON。"""

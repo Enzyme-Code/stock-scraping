@@ -8,7 +8,7 @@ class Client(Base):
 
     def get_stock_price(self, symbol: str, date: str) -> List[Dict[str, Any]]:
         """
-        取得指定上櫃股票於該日期所屬月份的各日成交資訊 (tradingStock)。
+        取得指定上櫃股票於該日期所屬月份的各日成交資訊 (tradingStock，最早自 1994-01-05 起)。
 
         Args:
             symbol: 上櫃股票代號，例如 '6118'。
@@ -18,6 +18,18 @@ class Client(Base):
             清洗後的個股日成交資訊 list[dict] (成交股數與金額已統一換算為「股」與「元」)。
         """
         return self._get_stock_price(symbol=symbol, date=date)
+
+    def get_daily_stock_prices(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定交易日的全市場上櫃個股每日收盤行情 (dailyQuotes，最早自 2007-04-23 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-10-28')。
+
+        Returns:
+            清洗後的當日全市場上櫃個股日成交資訊 list[dict]。
+        """
+        return self._get_daily_stock_prices(date=date)
 
     def get_institutional_investors(self, date: str) -> List[Dict[str, Any]]:
         """

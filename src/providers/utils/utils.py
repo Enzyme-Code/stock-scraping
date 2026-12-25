@@ -57,9 +57,9 @@ def to_iso_date(date_str: Optional[str]) -> Optional[str]:
         except ValueError:
             continue
 
-    # 3. 嘗試民國年或中文年月日格式 (例如 113/02/09、98-05-01、115年12月02日)
+    # 3. 嘗試民國年或中文年月日格式 (例如 113/02/09、98-05-01、115年12月02日、84/12/26*)
     roc_match = re.match(
-        r"^(\d{1,4})(?:[/\-.]|年)(\d{1,2})(?:[/\-.]|月)(\d{1,2})日?$", cleaned
+        r"^(\d{1,4})(?:[/\-.]|年)(\d{1,2})(?:[/\-.]|月)(\d{1,2})日?\*?$", cleaned
     )
     if roc_match:
         raw_year = int(roc_match.group(1))
