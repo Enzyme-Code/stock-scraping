@@ -7,25 +7,36 @@ from typing import Any, Mapping, Sequence
 from src.storage import DatabaseConnector
 from src.utils.logging import LogClient
 
-MARKET_TO_LABEL: dict[str, str] = {
-    "twse": "上市",
-    "tpex": "上櫃",
-    "esb": "興櫃",
+MARKET_TO_EXCHANGE: dict[str, str] = {
+    "twse": "TWSE",
+    "tpex": "TPEX",
+    "esb": "ESB",
+    "上市": "TWSE",
+    "上櫃": "TPEX",
+    "興櫃": "ESB",
 }
 
-MARKET_LABELS: dict[str, list[str]] = {
-    "all": ["上市", "上櫃", "興櫃"],
-    "twse": ["上市"],
-    "tpex": ["上櫃"],
-    "esb": ["興櫃"],
+EXCHANGE_CODES: dict[str, list[str]] = {
+    "all": ["TWSE", "TPEX", "ESB"],
+    "twse": ["TWSE"],
+    "tpex": ["TPEX"],
+    "esb": ["ESB"],
 }
 
 
-def resolve_market_labels(market: str) -> list[str]:
-    """將 CLI market 參數轉換為 info.stocks_list.market 的中文值清單。"""
+def normalize_exchange(raw_market: str) -> str:
+    """將 Provider 回傳的中文市場別（上市/上櫃/興櫃）或英文別名正規化為大寫交易所代碼（TWSE/TPEX/ESB）。"""
+    cleaned = str(raw_market or "").strip()
+    if not cleaned:
+        return ""
+    return MARKET_TO_EXCHANGE.get(cleaned.lower(), MARKET_TO_EXCHANGE.get(cleaned, cleaned.upper()))
+
+
+def resolve_exchanges(market: str) -> list[str]:
+    """將 CLI market 參數轉換為 info.stocks_list.exchange 的英文代碼清單。"""
     key = market.strip().lower()
-    if key in MARKET_LABELS:
-        return list(MARKET_LABELS[key])
+    if key in EXCHANGE_CODES:
+        return list(EXCHANGE_CODES[key])
     raise ValueError(
         f"Invalid market '{market}'. Expected one of: 'all', 'twse', 'tpex', 'esb'."
     )
@@ -46,9 +57,9 @@ def fetch_target_stocks(
 
     market_key = market.strip().lower()
     if market_key != "all":
-        labels = resolve_market_labels(market_key)
-        conditions.append("market = ANY(%(markets)s)")
-        params["markets"] = labels
+        exchanges = resolve_exchanges(market_key)
+        conditions.append("exchange = ANY(%(exchanges)s)")
+        params["exchanges"] = exchanges
 
     if types:
         conditions.append("type = ANY(%(types)s)")
@@ -66,7 +77,7 @@ def fetch_target_stocks(
 
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     sql = (
-        "SELECT id, symbol, market, type, priority "
+        "SELECT id, symbol, exchange, type, priority "
         f"FROM info.stocks_list {where_clause} "
         "ORDER BY priority DESC, id ASC"
     )
@@ -151,13 +162,13 @@ def fetch_existing_market_dates(
     }
     market_key = market.strip().lower()
     if market_key != "all":
-        labels = resolve_market_labels(market_key)
-        params["markets"] = labels
+        exchanges = resolve_exchanges(market_key)
+        params["exchanges"] = exchanges
         sql = (
             f"SELECT DISTINCT t.date FROM {schema}.{table} t "
             "JOIN info.stocks_list s ON s.id = t.symbol_id "
             "WHERE t.date BETWEEN %(start_date)s AND %(end_date)s "
-            "AND s.market = ANY(%(markets)s)"
+            "AND s.exchange = ANY(%(exchanges)s)"
         )
     else:
         sql = (

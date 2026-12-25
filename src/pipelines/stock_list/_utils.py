@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 
 from psycopg.types.json import Jsonb
 
-from src.pipelines.utils import to_simplified
+from src.pipelines.utils import normalize_exchange, to_simplified
 
 DEFAULT_STOCK_LIST_TYPES: tuple[str, ...] = ("stock", "etf")
 
@@ -16,7 +16,7 @@ STOCK_LIST_UPDATE_COLUMNS: tuple[str, ...] = (
     "type",
     "isin_code",
     "listing_date",
-    "market",
+    "exchange",
     "industry",
     "cfi_code",
     "is_active",
@@ -33,13 +33,27 @@ def resolve_type_filter(types: Sequence[str] | None) -> set[str] | None:
     return normalized
 
 
+def build_english_name_map(
+    mops_rows: Sequence[Mapping[str, Any]],
+) -> dict[str, str]:
+    """將 MopsClient.get_list() 結果整理為 {symbol: company_english_abbreviation} 對照表。"""
+    mapping: dict[str, str] = {}
+    for row in mops_rows:
+        symbol = str(row.get("symbol") or "").strip()
+        en_name = str(row.get("company_english_abbreviation") or "").strip()
+        if symbol and en_name:
+            mapping[symbol] = en_name
+    return mapping
+
+
 def transform_security_rows(
     rows: Sequence[Mapping[str, Any]],
     *,
     types: Sequence[str] | None = DEFAULT_STOCK_LIST_TYPES,
     default_priority: int = 0,
+    english_name_map: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """將 TwseClient.get_list() 結果轉換為符合 info.stocks_list schema 的資料列。"""
+    """將 TwseClient.get_list() 與選配 MOPS 英文簡稱轉換為符合 info.stocks_list schema 的資料列。"""
     allowed_types = resolve_type_filter(types)
     transformed: list[dict[str, Any]] = []
     seen_symbols: set[str] = set()
@@ -54,7 +68,17 @@ def transform_security_rows(
             continue
 
         name = (row.get("name") or "").strip()
-        names = {"zh-TW": name, "zh-CN": to_simplified(name)} if name else {}
+        names: dict[str, str] = {}
+        if name:
+            names["zh-TW"] = name
+            simplified = to_simplified(name)
+            if simplified:
+                names["zh-CN"] = simplified
+        if english_name_map:
+            en_name = (english_name_map.get(symbol) or "").strip()
+            if en_name:
+                names["en"] = en_name
+
         seen_symbols.add(symbol)
         transformed.append(
             {
@@ -63,7 +87,7 @@ def transform_security_rows(
                 "type": sec_type,
                 "isin_code": str(row.get("isin_code", "")).strip(),
                 "listing_date": row.get("listing_date"),
-                "market": str(row.get("market", "")).strip(),
+                "exchange": normalize_exchange(str(row.get("market", ""))),
                 "industry": row.get("industry"),
                 "cfi_code": str(row.get("cfi_code", "")).strip(),
                 "is_active": True,

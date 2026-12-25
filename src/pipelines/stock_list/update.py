@@ -1,10 +1,10 @@
-"""同步上市/上櫃/興櫃證券清單至 info.stocks_list。
+"""同步上市/上櫃/興櫃證券清單至 info.stocks_list（整合 TWSE ISIN 與 MOPS 英文簡稱）。
 
 使用方式：
     python -m src.pipelines.stock_list.update
     python -m src.pipelines.stock_list.update --market twse
     python -m src.pipelines.stock_list.update --types stock etf
-    python -m src.pipelines.stock_list.update --types all --dry-run
+    python -m src.pipelines.stock_list.update --no-english --dry-run
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import argparse
 from typing import Sequence
 
 from src.pipelines.utils import add_common_args, add_market_arg, add_types_arg, parse_csv_list
-from src.providers import TwseClient
+from src.providers import MopsClient, TwseClient
 from src.providers.twse.model import MarketLiteral
 from src.storage import DatabaseConnector, DatabaseFactory, PostgreConfig
 from src.utils.logging import LogClient
@@ -21,8 +21,34 @@ from src.utils.logging import LogClient
 from ._utils import (
     DEFAULT_STOCK_LIST_TYPES,
     STOCK_LIST_UPDATE_COLUMNS,
+    build_english_name_map,
     transform_security_rows,
 )
+
+
+def _fetch_mops_english_names(
+    market: MarketLiteral,
+    mops_client: MopsClient,
+    log: LogClient | None,
+) -> dict[str, str]:
+    """從 MOPS 彙總表抓取對應市場（僅上市/上櫃/興櫃，不含公發）的英文簡稱，失敗時降級略過。"""
+    markets_to_fetch: tuple[str, ...] = (
+        ("twse", "tpex", "esb") if market == "all" else (market,)
+    )
+    mops_rows: list[dict] = []
+
+    for mkt in markets_to_fetch:
+        try:
+            mops_rows.extend(mops_client.get_list(market=mkt))  # type: ignore[arg-type]
+        except Exception:
+            if log:
+                log.warning(
+                    "抓取 MOPS 英文簡稱失敗，將保留既有多語系並繼續同步主檔",
+                    stage="EXTRACT",
+                    market=mkt,
+                )
+
+    return build_english_name_map(mops_rows)
 
 
 def sync_stock_list(
@@ -30,12 +56,14 @@ def sync_stock_list(
     *,
     market: MarketLiteral = "all",
     types: Sequence[str] | None = DEFAULT_STOCK_LIST_TYPES,
+    include_english: bool = True,
     batch_size: int = 1000,
     dry_run: bool = False,
     client: TwseClient | None = None,
+    mops_client: MopsClient | None = None,
     log: LogClient | None = None,
 ) -> int:
-    """同步 ISIN 清單與繁簡中文名稱，保留其他語系及手動設定的優先序。"""
+    """同步 ISIN 清單與多語系名稱（zh-TW / zh-CN / en），保留其他語系及手動設定的優先序。"""
     twse_client = client or TwseClient()
 
     if log:
@@ -44,10 +72,25 @@ def sync_stock_list(
             stage="EXTRACT",
             market=market,
             types=",".join(types) if types else "all",
+            include_english=include_english,
         )
 
     raw_rows = twse_client.get_list(market=market)
-    records = transform_security_rows(raw_rows, types=types, default_priority=0)
+
+    english_name_map: dict[str, str] = {}
+    if include_english:
+        english_name_map = _fetch_mops_english_names(
+            market=market,
+            mops_client=mops_client or MopsClient(),
+            log=log,
+        )
+
+    records = transform_security_rows(
+        raw_rows,
+        types=types,
+        default_priority=0,
+        english_name_map=english_name_map,
+    )
 
     if log:
         log.info(
@@ -55,6 +98,7 @@ def sync_stock_list(
             stage="TRANSFORM",
             raw_count=len(raw_rows),
             filtered_count=len(records),
+            english_matched=len(english_name_map),
         )
 
     if not records or dry_run:
@@ -85,10 +129,15 @@ def sync_stock_list(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Sync securities list (ISIN) into info.stocks_list."
+        description="Sync securities list (ISIN + MOPS English abbreviation) into info.stocks_list."
     )
     add_market_arg(parser, choices=("all", "twse", "tpex", "esb"), default="all")
     add_types_arg(parser, default=DEFAULT_STOCK_LIST_TYPES)
+    parser.add_argument(
+        "--no-english",
+        action="store_true",
+        help="Skip fetching English abbreviations from MOPS get_list().",
+    )
     add_common_args(parser)
     return parser
 
@@ -105,6 +154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     db,
                     market=args.market,
                     types=types,
+                    include_english=not args.no_english,
                     batch_size=args.batch_size,
                     dry_run=args.dry_run,
                     log=log,

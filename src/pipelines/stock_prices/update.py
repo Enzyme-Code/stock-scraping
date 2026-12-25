@@ -32,15 +32,15 @@ from ._utils import DEFAULT_PRICE_TYPES, transform_price_rows
 
 def _fetch_month_prices(
     *,
-    market: str,
+    exchange: str,
     symbol: str,
     month_date: str,
     twse_client: TwseClient,
     tpex_client: TpexClient,
 ) -> list[dict]:
-    if market == "上市":
+    if exchange == "TWSE":
         return twse_client.get_stock_price(symbol=symbol, date=month_date)
-    if market == "上櫃":
+    if exchange == "TPEX":
         return tpex_client.get_stock_price(symbol=symbol, date=month_date)
     return []
 
@@ -106,14 +106,14 @@ def sync_stock_prices(
     for stock in targets:
         symbol = str(stock["symbol"])
         symbol_id = int(stock["id"])
-        stock_market = str(stock["market"])
-        if stock_market not in ("上市", "上櫃"):
+        stock_exchange = str(stock["exchange"]).upper()
+        if stock_exchange not in ("TWSE", "TPEX"):
             if log:
                 log.warning(
-                    "目前不支援此市場別的日成交資訊 API，略過",
+                    "目前不支援此交易所的日成交資訊 API，略過",
                     stage="EXTRACT",
                     symbol=symbol,
-                    market=stock_market,
+                    exchange=stock_exchange,
                 )
             continue
 
@@ -135,7 +135,7 @@ def sync_stock_prices(
 
             try:
                 raw_rows = _fetch_month_prices(
-                    market=stock_market,
+                    exchange=stock_exchange,
                     symbol=symbol,
                     month_date=month_date,
                     twse_client=twse,

@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS info.stocks_list (
     type            VARCHAR(32)  NOT NULL,
     isin_code       VARCHAR(32)  NOT NULL,
     listing_date    DATE,
-    market          VARCHAR(16)  NOT NULL,
+    exchange        VARCHAR(16)  NOT NULL,
     industry        VARCHAR(64),
     cfi_code        VARCHAR(16)  NOT NULL,
     is_active       BOOLEAN      NOT NULL DEFAULT FALSE,
@@ -25,7 +25,7 @@ COMMENT ON COLUMN info.stocks_list.display_name IS '多語系顯示名稱 JSONB�
 COMMENT ON COLUMN info.stocks_list.type IS '證券商品類別（stock、etf、etn、warrant、preferred_stock、innovation_board、tdr、reit、abs）';
 COMMENT ON COLUMN info.stocks_list.isin_code IS '國際證券辨識號碼（ISIN Code）';
 COMMENT ON COLUMN info.stocks_list.listing_date IS '上市、上櫃或興櫃掛牌日期';
-COMMENT ON COLUMN info.stocks_list.market IS '市場別（上市、上櫃、興櫃）';
+COMMENT ON COLUMN info.stocks_list.exchange IS '交易所代碼（例如 TWSE、TPEX、ESB；保留未來擴充 NASDAQ 等彈性）';
 COMMENT ON COLUMN info.stocks_list.industry IS '產業別（例如 半導體業、水泥工業；ETF 等無產業分類則為 NULL）';
 COMMENT ON COLUMN info.stocks_list.cfi_code IS '金融工具分類碼（CFI Code，例如 ESVUFR）';
 COMMENT ON COLUMN info.stocks_list.is_active IS '是否仍在市（供每日同步標記下市狀態，預設 FALSE）';
@@ -34,7 +34,7 @@ COMMENT ON COLUMN info.stocks_list.priority IS '更新排程優先順序（預�
 COMMENT ON COLUMN info.stocks_list.created_at IS '資料建立時間';
 COMMENT ON COLUMN info.stocks_list.updated_at IS '資料最後更新時間（由 trigger 自動維護）';
 
-CREATE INDEX IF NOT EXISTS idx_stocks_list_market_type ON info.stocks_list (market, type);
+CREATE INDEX IF NOT EXISTS idx_stocks_list_exchange_type ON info.stocks_list (exchange, type);
 CREATE INDEX IF NOT EXISTS idx_stocks_list_industry ON info.stocks_list (industry);
 CREATE INDEX IF NOT EXISTS idx_stocks_list_priority ON info.stocks_list (priority DESC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_stocks_list_tradable_priority

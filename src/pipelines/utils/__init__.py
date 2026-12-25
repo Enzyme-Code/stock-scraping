@@ -16,21 +16,22 @@ from .dates import (
     today_taipei,
 )
 from .db import (
-    MARKET_LABELS,
-    MARKET_TO_LABEL,
+    EXCHANGE_CODES,
+    MARKET_TO_EXCHANGE,
     attach_symbol_id,
     fetch_existing_dates_by_symbol,
     fetch_existing_market_dates,
     fetch_symbol_id_map,
     fetch_target_stocks,
-    resolve_market_labels,
+    normalize_exchange,
+    resolve_exchanges,
 )
 
 from .translation import to_simplified, to_traditional
 
 __all__ = [
-    "MARKET_LABELS",
-    "MARKET_TO_LABEL",
+    "EXCHANGE_CODES",
+    "MARKET_TO_EXCHANGE",
     "add_common_args",
     "add_date_args",
     "add_market_arg",
@@ -44,9 +45,10 @@ __all__ = [
     "get_taipei_tz",
     "iter_month_starts",
     "iter_weekdays",
+    "normalize_exchange",
     "parse_csv_list",
     "resolve_date_mode",
-    "resolve_market_labels",
+    "resolve_exchanges",
     "to_simplified",
     "to_traditional",
     "today_taipei",
