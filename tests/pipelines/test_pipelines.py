@@ -14,6 +14,7 @@ from src.pipelines.margin_trading import sync_margin_trading
 from src.pipelines.market_indices import sync_market_indices
 from src.pipelines.stock_list import sync_stock_list
 from src.pipelines.stock_prices import sync_stock_prices
+from src.pipelines.trading_calendar import sync_trading_calendar
 from src.providers.mops_fin.model import VALID_COMPARE_ITEMS
 
 
@@ -28,6 +29,7 @@ class _FakeDB:
         self.existing_profile_ids: set[int] = set()
         self.existing_dates: set[str] = set()
         self.market_indices: list[dict[str, Any]] = []
+        self.calendar_rows: list[dict[str, Any]] = []
         self.upserts: list[dict[str, Any]] = []
 
     @contextmanager
@@ -49,6 +51,14 @@ class _FakeDB:
             return [{"symbol_id": sid} for sid in sorted(self.existing_profile_ids)]
         if "FROM info.market_indices" in sql_str:
             return list(self.market_indices)
+        if "FROM info.trading_calendar" in sql_str:
+            if params and "start_date" in params and "end_date" in params:
+                return [
+                    r
+                    for r in self.calendar_rows
+                    if params["start_date"] <= r["date"] <= params["end_date"]
+                ]
+            return list(self.calendar_rows)
         if "SELECT DISTINCT" in sql_str or "SELECT date FROM market.stock_prices" in sql_str:
             return [{"date": d} for d in sorted(self.existing_dates)]
         return []
@@ -402,7 +412,7 @@ def test_sync_broker_trading_maps_columns_and_conflict_keys():
         [],
     ]
 
-    written = sync_broker_trading(db, client=yahoo)
+    written = sync_broker_trading(db, skip_calendar_check=True, client=yahoo)
     assert written == 1
     rec = db.upserts[0]["records"][0]
     assert rec["symbol_id"] == 1
@@ -416,6 +426,19 @@ def test_sync_broker_trading_maps_columns_and_conflict_keys():
         "sell_volume",
     }
     assert db.upserts[0]["conflict_columns"] == ["symbol_id", "date", "side", "broker_name"]
+
+
+def test_sync_broker_trading_skips_non_trading_day(monkeypatch):
+    monkeypatch.setattr(
+        "src.pipelines.broker_trading.update.today_taipei", lambda: "2026-12-25"
+    )
+    db = _FakeDB()
+    db.calendar_rows = [{"date": "2026-12-25", "is_trading_day": False}]
+    yahoo = MagicMock()
+
+    written = sync_broker_trading(db, client=yahoo)
+    assert written == 0
+    yahoo.get_broker_trading.assert_not_called()
 
 
 def test_financial_metrics_defaults_all_34_and_computes_cumulative_eps():
@@ -675,3 +698,43 @@ def test_sync_market_indices_upserts_master_ohlc_close_only_and_statistics():
     )
     assert taiex_summary["index_prices"] == 1
     twse.get_taiex_ohlc.assert_called_once_with(date="1999-01-01")
+
+
+def test_sync_trading_calendar_annual_and_historical_saturday_makeup():
+    db = _FakeDB()
+    twse = MagicMock()
+    twse.get_holiday_schedule.return_value = [
+        {"date": "2026-01-01", "name": "中華民國開國紀念日", "description": "放假", "is_trading_day": False},
+        {"date": "2026-01-02", "name": "國曆新年開始交易日", "description": "開始交易", "is_trading_day": True},
+        {"date": "2026-02-12", "name": "市場無交易，僅辦理結算交割作業", "description": None, "is_trading_day": False},
+    ]
+
+    written = sync_trading_calendar(db, years=[2026], twse_client=twse)
+    assert written == 365
+    cal_by_date = {r["date"]: r for r in db.upserts[0]["records"]}
+    assert cal_by_date["2026-01-01"]["is_trading_day"] is False
+    assert cal_by_date["2026-01-01"]["day_type"] == "holiday"
+    assert cal_by_date["2026-01-02"]["is_trading_day"] is True
+    assert cal_by_date["2026-01-02"]["day_type"] == "trading_day"
+    assert cal_by_date["2026-02-12"]["is_trading_day"] is False
+    assert cal_by_date["2026-02-12"]["day_type"] == "settlement_only"
+
+    # 測試歷史模式：2018-12-22 週六補班開盤日應標記 makeup_trading_day 且 is_trading_day=True
+    db.upserts.clear()
+    twse.get_taiex_ohlc.return_value = [
+        {"date": "2018-12-21"},
+        {"date": "2018-12-22"},  # Saturday makeup session
+    ]
+    hist_written = sync_trading_calendar(
+        db,
+        history=True,
+        start_date="2018-12-21",
+        end_date="2018-12-24",
+        twse_client=twse,
+    )
+    assert hist_written == 4
+    hist_by_date = {r["date"]: r for r in db.upserts[0]["records"]}
+    assert hist_by_date["2018-12-22"]["is_trading_day"] is True
+    assert hist_by_date["2018-12-22"]["day_type"] == "makeup_trading_day"
+    assert hist_by_date["2018-12-23"]["day_type"] == "weekend"
+    assert hist_by_date["2018-12-24"]["day_type"] == "holiday"

@@ -54,6 +54,7 @@ def test_repo_sql_files_exist_in_order_and_cover_all_planned_tables():
         "007_create_financial_metrics.sql",
         "008_create_exright_dividends.sql",
         "009_create_market_indices.sql",
+        "010_create_trading_calendar.sql",
     ]
 
     combined = "\n".join(f.read_text(encoding="utf-8") for f in files)
@@ -64,6 +65,7 @@ def test_repo_sql_files_exist_in_order_and_cover_all_planned_tables():
         "info.stocks_list",
         "info.company_profiles",
         "info.market_indices",
+        "info.trading_calendar",
         "market.stock_prices",
         "market.institutional_investors",
         "market.margin_trading",

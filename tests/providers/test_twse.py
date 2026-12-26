@@ -345,6 +345,53 @@ def test_twse_get_sector_indices_ohlc_skips_0900_and_normalizes_aliases():
     assert rows[2]["close"] == 1540.0
 
 
+def test_twse_get_holiday_schedule_distinguishes_open_notices_from_holidays():
+    """驗證 TwseClient.get_holiday_schedule() 正確區分休市日、僅交割日與開始／最後交易日。"""
+    sample_json = {
+        "stat": "ok",
+        "data": [
+            ["2026-01-01", "中華民國開國紀念日", "依規定放假1日。"],
+            ["2026-01-02", "國曆新年開始交易日", "國曆新年開始交易。"],
+            ["2026-02-11", "農曆春節前最後交易日", "農曆春節前最後交易。\r\n"],
+            ["2026-02-12", "市場無交易，僅辦理結算交割作業", ""],
+        ],
+    }
+    mock_session = MagicMock()
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = sample_json
+    mock_session.request.return_value = mock_resp
+
+    client = TwseClient(session=mock_session, sleep_range=(0.0, 0.0))
+    rows = client.get_holiday_schedule(year=2026)
+
+    assert rows == [
+        {
+            "date": "2026-01-01",
+            "name": "中華民國開國紀念日",
+            "description": "依規定放假1日。",
+            "is_trading_day": False,
+        },
+        {
+            "date": "2026-01-02",
+            "name": "國曆新年開始交易日",
+            "description": "國曆新年開始交易。",
+            "is_trading_day": True,
+        },
+        {
+            "date": "2026-02-11",
+            "name": "農曆春節前最後交易日",
+            "description": "農曆春節前最後交易。",
+            "is_trading_day": True,
+        },
+        {
+            "date": "2026-02-12",
+            "name": "市場無交易，僅辦理結算交割作業",
+            "description": None,
+            "is_trading_day": False,
+        },
+    ]
+
+
 def test_twse_get_institutional_investors_returns_cleaned_list_of_dicts():
     """驗證 TwseClient.get_institutional_investors() 正確回傳三大法人明細 list[dict] (排除小計/合計)。"""
     sample_json = {
@@ -685,6 +732,8 @@ def test_twse_client_error_handler_invalid_params_and_retries():
         client.get_margin_trading(date="2026/11/13")
     with pytest.raises(ValueError):
         client.get_stock_dividend(start_date="2026-07-10", end_date="2026-07-01")
+    with pytest.raises(ValueError):
+        client.get_holiday_schedule(year=1800)
 
     # 3. 連線錯誤應重試 max_retries (3) 次後拋出例外
     with pytest.raises(RuntimeError, match="Connection timeout"):
