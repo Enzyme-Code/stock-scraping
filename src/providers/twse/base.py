@@ -40,6 +40,28 @@ class Base(BaseProvider):
     TAIEX_OHLC_URL: str = (
         "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST"
     )
+    SECTOR_INDICES_5S_URL: str = (
+        "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_INDEX"
+    )
+    # 將 MI_5MINS_INDEX 歷年欄位名統一對齊 MI_INDEX 主表正式名稱，避免 info.market_indices 重複建檔
+    _MI_5MINS_INDEX_NAME_ALIASES: Dict[str, str] = {
+        "加權股價": "發行量加權股價指數",
+        "未含金融": "未含金融指數",
+        "未含金融保險股指數": "未含金融指數",
+        "未含電子": "未含電子指數",
+        "未含電子股指數": "未含電子指數",
+        "未含金融電子股指數": "未含金融電子指數",
+        "電子類": "電子工業類指數",
+        "電子類指數": "電子工業類指數",
+        "化學工業類": "化學類指數",
+        "營造建材類": "建材營造類指數",
+        "運輸類": "航運類指數",
+        "觀光類": "觀光餐旅類指數",
+        "觀光類指數": "觀光餐旅類指數",
+        "百貨貿易類": "貿易百貨類指數",
+        "百貨貿易類指數": "貿易百貨類指數",
+        "其它類": "其他類指數",
+    }
     INSTI_T86_URL: str = "https://www.twse.com.tw/rwd/zh/fund/T86"
     MARGIN_MI_MARGN_URL: str = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
     MARGIN_TWT93U_URL: str = "https://www.twse.com.tw/rwd/zh/marginTrading/TWT93U"
@@ -558,6 +580,112 @@ class Base(BaseProvider):
         query_date = format_iso_date(date, "%Y%m01")
         raw_json = self._fetch_taiex_ohlc_json(query_date=query_date)
         return self._parse_taiex_ohlc(data=raw_json)
+
+    def _fetch_sector_indices_5s_json(self, query_date: str) -> Dict[str, Any]:
+        """發送 GET 請求至 TWSE TAIEX/MI_5MINS_INDEX 取得指定交易日的每 5 秒（早期每 1 分）類股指數 JSON。"""
+        params = {
+            "date": query_date,
+            "response": "json",
+        }
+        response = self._request("GET", self.SECTOR_INDICES_5S_URL, params=params)
+        return response.json()
+
+    def _parse_sector_indices_ohlc(
+        self, data: Dict[str, Any], iso_date: str
+    ) -> List[Dict[str, Any]]:
+        """
+        從 TWSE TAIEX/MI_5MINS_INDEX 的盤中每 5 秒統計聚合全部 38 條上市指數的每日開／高／低／收：
+        - 略過 '09:00' / '09:00:00'（該列為前一交易日收盤參考點，非當日開盤）
+        - 將 4 個別名欄位正規化為 MI_INDEX 正式名稱，使 info.market_indices 共用同一 index_id
+        """
+        if data.get("stat") != "OK":
+            return []
+
+        fields = data.get("fields")
+        rows = data.get("data")
+        if not isinstance(fields, list) or len(fields) < 2 or not isinstance(rows, list):
+            return []
+
+        col_names: List[str] = []
+        for raw_field in fields[1:]:
+            cleaned = clean_text(str(raw_field))
+            mapped = self._MI_5MINS_INDEX_NAME_ALIASES.get(cleaned)
+            if mapped is None and cleaned.endswith("類"):
+                mapped = f"{cleaned}指數"
+            col_names.append(mapped or cleaned)
+
+        num_indices = len(col_names)
+        opens: List[Optional[float]] = [None] * num_indices
+        highs: List[Optional[float]] = [None] * num_indices
+        lows: List[Optional[float]] = [None] * num_indices
+        closes: List[Optional[float]] = [None] * num_indices
+        prev_closes: List[Optional[float]] = [None] * num_indices
+
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 2:
+                continue
+            ts = clean_text(str(row[0]))
+            is_baseline = ts in ("09:00", "09:00:00")
+            max_idx = min(num_indices, len(row) - 1)
+
+            for i in range(max_idx):
+                val = to_float(row[i + 1])
+                if val is None:
+                    continue
+                if is_baseline:
+                    prev_closes[i] = val
+                    continue
+                if opens[i] is None:
+                    opens[i] = val
+                    highs[i] = val
+                    lows[i] = val
+                else:
+                    if highs[i] is None or val > highs[i]:
+                        highs[i] = val
+                    if lows[i] is None or val < lows[i]:
+                        lows[i] = val
+                closes[i] = val
+
+        results: List[Dict[str, Any]] = []
+        for i, name in enumerate(col_names):
+            if (
+                not name
+                or opens[i] is None
+                or highs[i] is None
+                or lows[i] is None
+                or closes[i] is None
+            ):
+                continue
+
+            change_val: Optional[float] = None
+            change_pct: Optional[float] = None
+            if prev_closes[i] is not None and prev_closes[i] != 0:
+                change_val = round(closes[i] - prev_closes[i], 4)  # type: ignore[operator]
+                change_pct = round((change_val / prev_closes[i]) * 100.0, 2)  # type: ignore[operator]
+
+            item = MarketIndexPriceItem(
+                exchange="TWSE",
+                index_type="price",
+                category="TWSE",
+                name=name,
+                date=iso_date,
+                open=opens[i],
+                high=highs[i],
+                low=lows[i],
+                close=closes[i],  # type: ignore[arg-type]
+                change=change_val,
+                change_pct=change_pct,
+            )
+            results.append(item.to_dict())
+
+        return results
+
+    def _get_sector_indices_ohlc(self, date: str) -> List[Dict[str, Any]]:
+        """抓取並聚合指定交易日的全部 38 條上市指數開高低收 (TAIEX/MI_5MINS_INDEX，最早自 2004-10-15 起)。"""
+        query_date = format_iso_date(date, "%Y%m%d")
+        iso_date = format_iso_date(date, "%Y-%m-%d")
+        raw_json = self._fetch_sector_indices_5s_json(query_date=query_date)
+        return self._parse_sector_indices_ohlc(data=raw_json, iso_date=iso_date)
 
     def _fetch_institutional_investors_json(self, query_date: str) -> Dict[str, Any]:
         """發送 GET 請求至 TWSE T86 API 取得指定日期的三大法人買賣超日報 JSON。"""

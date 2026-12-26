@@ -76,6 +76,19 @@ class Client(Base):
         """
         return self._get_taiex_ohlc(date=date)
 
+    def get_sector_indices_ohlc(self, date: str) -> List[Dict[str, Any]]:
+        """
+        從每 5 秒指數統計 (TAIEX/MI_5MINS_INDEX，最早自 2004-10-15 起) 聚合指定交易日
+        全部 38 條上市指數（加權與各產業類股）的開高低收行情。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            清洗後的當日上市類股指數開高低收 list[dict]。
+        """
+        return self._get_sector_indices_ohlc(date=date)
+
     def get_market_statistics(self, date: str) -> List[Dict[str, Any]]:
         """
         取得指定交易日的上市大盤成交統計與漲跌證券數合計 (MI_INDEX，統計自 2004-02-11 起)。
