@@ -52,6 +52,54 @@ class Client(Base):
         """
         return self._get_daily_stock_prices(date=date)
 
+    def get_market_indices(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定交易日的上市全市場價格指數與報酬指數收盤行情 (MI_INDEX，指數資料自 2009-01-05 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            清洗後的上市市場指數日行情 list[dict]。
+        """
+        return self._get_market_indices(date=date)
+
+    def get_taiex_ohlc(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定日期所屬月份的發行量加權股價指數開高低收歷史資料 (TAIEX/MI_5MINS_HIST，最早自 1999-01-05 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-01')。
+
+        Returns:
+            清洗後的當月加權指數開高低收 list[dict]。
+        """
+        return self._get_taiex_ohlc(date=date)
+
+    def get_market_statistics(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定交易日的上市大盤成交統計與漲跌證券數合計 (MI_INDEX，統計自 2004-02-11 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            清洗後的當日上市大盤統計 list[dict]（休市日為空清單）。
+        """
+        return self._get_market_statistics(date=date)
+
+    def get_daily_market_summary(self, date: str) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        單次請求 MI_INDEX 同時取得當日所有上市指數收盤行情 ('indices') 與大盤成交統計／漲跌家數 ('statistics')。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            包含 'indices' 與 'statistics' 兩組 list[dict] 的字典。
+        """
+        return self._get_daily_market_summary(date=date)
+
     def get_institutional_investors(self, date: str) -> List[Dict[str, Any]]:
         """
         取得指定日期的上市三大法人買賣超日報 (T86)。

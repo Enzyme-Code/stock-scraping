@@ -103,3 +103,51 @@ class ExRightResultItem(BaseModel):
     limit_down: float                   # 跌停價格 (單位: 元)
     opening_reference_price: float      # 開盤競價基準 / 開始交易基準價 (單位: 元)
     ex_dividend_reference_price: float  # 減除股利參考價 (單位: 元)
+
+
+@dataclass
+class MarketIndexPriceItem(BaseModel):
+    """跨市場共用（上市 TWSE / 上櫃 TPEx）的市場指數日行情資料模型。"""
+
+    exchange: str                # 交易所代碼 ('TWSE' / 'TPEX')
+    index_type: str              # 指數類型 ('price' 價格指數 / 'return' 報酬指數)
+    category: str                # 編製來源分類 ('TWSE' / 'CROSS_MARKET' / 'TIP' / 'TPEX')
+    name: str                    # 指數名稱 (例如 '發行量加權股價指數', '櫃買指數', '半導體業')
+    date: str                    # 交易日期 (ISO 格式: YYYY-MM-DD)
+    open: Optional[float]        # 開盤指數 (單位: 點；僅收盤指數來源則為 None)
+    high: Optional[float]        # 最高指數 (單位: 點；僅收盤指數來源則為 None)
+    low: Optional[float]         # 最低指數 (單位: 點；僅收盤指數來源則為 None)
+    close: float                 # 收盤指數 (單位: 點)
+    change: Optional[float]      # 漲跌點數 (單位: 點；MI_5MINS_HIST 未提供則為 None)
+    change_pct: Optional[float]  # 漲跌百分比 (單位: %；未提供則為 None)
+
+
+@dataclass
+class MarketStatisticsItem(BaseModel):
+    """跨市場共用（上市 TWSE MI_INDEX / 上櫃 TPEx highlight）的每日大盤成交統計與漲跌家數模型。"""
+
+    exchange: str                             # 交易所代碼 ('TWSE' / 'TPEX')
+    date: str                                 # 交易日期 (ISO 格式: YYYY-MM-DD)
+    total_value: Optional[int] = None         # 全市場總成交金額 (單位: 元；TPEx 佰萬元已乘 1,000,000)
+    total_volume: Optional[int] = None        # 全市場總成交股數 (單位: 股；TPEx 張數已乘 1,000)
+    total_transactions: Optional[int] = None  # 全市場總成交筆數 (單位: 筆)
+    stock_value: Optional[int] = None         # 一般股票成交金額 (單位: 元；TWSE 證券合計)
+    stock_volume: Optional[int] = None        # 一般股票成交股數 (單位: 股；TWSE 證券合計)
+    stock_transactions: Optional[int] = None  # 一般股票成交筆數 (單位: 筆；TWSE 證券合計)
+    listed_count: Optional[int] = None        # 掛牌家數 (TPEx 上櫃家數)
+    total_capital: Optional[int] = None       # 全市場總資本額 (單位: 元；TPEx 佰萬元已乘 1,000,000)
+    total_market_cap: Optional[int] = None    # 全市場總市值 (單位: 元；TPEx 佰萬元已乘 1,000,000)
+    up_count: Optional[int] = None            # 上漲股票家數
+    limit_up_count: Optional[int] = None      # 漲停股票家數
+    down_count: Optional[int] = None          # 下跌股票家數
+    limit_down_count: Optional[int] = None    # 跌停股票家數
+    unchanged_count: Optional[int] = None     # 持平／平盤股票家數
+    untraded_count: Optional[int] = None      # 未成交股票家數
+    no_comparison_count: Optional[int] = None        # 無比價股票家數 (TWSE)
+    market_up_count: Optional[int] = None            # 整體市場上漲證券數 (TWSE)
+    market_limit_up_count: Optional[int] = None      # 整體市場漲停證券數 (TWSE)
+    market_down_count: Optional[int] = None          # 整體市場下跌證券數 (TWSE)
+    market_limit_down_count: Optional[int] = None    # 整體市場跌停證券數 (TWSE)
+    market_unchanged_count: Optional[int] = None     # 整體市場持平證券數 (TWSE)
+    market_untraded_count: Optional[int] = None      # 整體市場未成交證券數 (TWSE)
+    market_no_comparison_count: Optional[int] = None # 整體市場無比價證券數 (TWSE)

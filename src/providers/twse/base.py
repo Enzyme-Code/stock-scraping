@@ -7,6 +7,8 @@ from ..handler.model import (
     ExRightAnnouncementItem,
     ExRightResultItem,
     InstitutionalInvestorItem,
+    MarketIndexPriceItem,
+    MarketStatisticsItem,
     StockPriceItem,
 )
 from ..utils import (
@@ -34,6 +36,9 @@ class Base(BaseProvider):
     STOCK_DAY_URL: str = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY"
     DAILY_PRICE_MI_INDEX_URL: str = (
         "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
+    )
+    TAIEX_OHLC_URL: str = (
+        "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST"
     )
     INSTI_T86_URL: str = "https://www.twse.com.tw/rwd/zh/fund/T86"
     MARGIN_MI_MARGN_URL: str = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
@@ -305,6 +310,254 @@ class Base(BaseProvider):
         iso_date = format_iso_date(date, "%Y-%m-%d")
         raw_json = self._fetch_daily_stock_prices_json(query_date=query_date)
         return self._parse_daily_stock_prices(data=raw_json, iso_date=iso_date)
+
+    @staticmethod
+    def _parse_breadth_cell(raw_val: Any) -> tuple[Optional[int], Optional[int]]:
+        """解析 MI_INDEX 漲跌證券數儲存格（如 '5,024(48)' -> (5024, 48)、'798' -> (798, None)）。"""
+        cleaned = clean_text(str(raw_val or ""))
+        if not cleaned:
+            return None, None
+        match = re.match(r"^([\d,]+)(?:\s*\(\s*([\d,]+)\s*\))?$", cleaned)
+        if not match:
+            return to_int(cleaned), None
+        main_cnt = to_int(match.group(1))
+        limit_cnt = to_int(match.group(2)) if match.group(2) is not None else None
+        return main_cnt, limit_cnt
+
+    def _parse_market_indices(
+        self, data: Dict[str, Any], iso_date: str
+    ) -> List[Dict[str, Any]]:
+        """解析 TWSE MI_INDEX JSON 中所有價格指數與報酬指數表 (tables[0..5])。"""
+        if data.get("stat") != "OK":
+            return []
+
+        tables = data.get("tables")
+        if not isinstance(tables, list):
+            return []
+
+        results: List[Dict[str, Any]] = []
+        for table in tables:
+            if not isinstance(table, dict):
+                continue
+            fields = table.get("fields")
+            if not isinstance(fields, list) or "收盤指數" not in fields:
+                continue
+            rows = table.get("data")
+            if not isinstance(rows, list) or not rows:
+                continue
+
+            title = clean_text(str(table.get("title") or ""))
+            first_field = clean_text(str(fields[0])) if fields else ""
+            index_type = (
+                "return"
+                if ("報酬指數" in title or "報酬指數" in first_field)
+                else "price"
+            )
+            if "跨市場" in title:
+                category = "CROSS_MARKET"
+            elif "臺灣指數公司" in title:
+                category = "TIP"
+            else:
+                category = "TWSE"
+
+            for row in rows:
+                if not isinstance(row, list) or len(row) < 4:
+                    continue
+                name = clean_text(row[0])
+                close_val = to_float(row[1])
+                if not name or close_val is None:
+                    continue
+
+                change_val = self._parse_mi_index_change(row[2], row[3])
+                change_pct = to_float(row[4]) if len(row) > 4 else None
+
+                item = MarketIndexPriceItem(
+                    exchange="TWSE",
+                    index_type=index_type,
+                    category=category,
+                    name=name,
+                    date=iso_date,
+                    open=None,
+                    high=None,
+                    low=None,
+                    close=close_val,
+                    change=change_val,
+                    change_pct=change_pct,
+                )
+                results.append(item.to_dict())
+
+        return results
+
+    def _parse_market_statistics(
+        self, data: Dict[str, Any], iso_date: str
+    ) -> List[Dict[str, Any]]:
+        """解析 TWSE MI_INDEX JSON 中的大盤成交統計 (tables[6]) 與漲跌證券數合計 (tables[7])。"""
+        if data.get("stat") != "OK":
+            return []
+
+        tables = data.get("tables")
+        if not isinstance(tables, list):
+            return []
+
+        kwargs: Dict[str, Any] = {}
+        has_any_data = False
+
+        for table in tables:
+            if not isinstance(table, dict):
+                continue
+            fields = table.get("fields")
+            rows = table.get("data")
+            if not isinstance(fields, list) or not isinstance(rows, list) or not rows:
+                continue
+
+            if "成交統計" in fields:
+                fallback_stock: Optional[tuple[Optional[int], Optional[int], Optional[int]]] = None
+                for row in rows:
+                    if not isinstance(row, list) or len(row) < 4:
+                        continue
+                    label = clean_text(row[0])
+                    val = to_int(row[1])
+                    vol = to_int(row[2])
+                    tx = to_int(row[3])
+                    if label.startswith("總計"):
+                        kwargs["total_value"] = val
+                        kwargs["total_volume"] = vol
+                        kwargs["total_transactions"] = tx
+                        has_any_data = True
+                    elif label.startswith("證券合計"):
+                        kwargs["stock_value"] = val
+                        kwargs["stock_volume"] = vol
+                        kwargs["stock_transactions"] = tx
+                        has_any_data = True
+                    elif label.startswith("1.一般股票"):
+                        fallback_stock = (val, vol, tx)
+
+                if "stock_value" not in kwargs and fallback_stock is not None:
+                    kwargs["stock_value"], kwargs["stock_volume"], kwargs["stock_transactions"] = fallback_stock
+                    has_any_data = True
+
+            elif "整體市場" in fields and "股票" in fields:
+                for row in rows:
+                    if not isinstance(row, list) or len(row) < 3:
+                        continue
+                    label = clean_text(row[0])
+                    mkt_main, mkt_limit = self._parse_breadth_cell(row[1])
+                    stk_main, stk_limit = self._parse_breadth_cell(row[2])
+
+                    if label.startswith("上漲"):
+                        kwargs["market_up_count"] = mkt_main
+                        kwargs["market_limit_up_count"] = mkt_limit
+                        kwargs["up_count"] = stk_main
+                        kwargs["limit_up_count"] = stk_limit
+                        has_any_data = True
+                    elif label.startswith("下跌"):
+                        kwargs["market_down_count"] = mkt_main
+                        kwargs["market_limit_down_count"] = mkt_limit
+                        kwargs["down_count"] = stk_main
+                        kwargs["limit_down_count"] = stk_limit
+                        has_any_data = True
+                    elif label.startswith("持平"):
+                        kwargs["market_unchanged_count"] = mkt_main
+                        kwargs["unchanged_count"] = stk_main
+                        has_any_data = True
+                    elif label.startswith("未成交"):
+                        kwargs["market_untraded_count"] = mkt_main
+                        kwargs["untraded_count"] = stk_main
+                        has_any_data = True
+                    elif label.startswith("無比價"):
+                        kwargs["market_no_comparison_count"] = mkt_main
+                        kwargs["no_comparison_count"] = stk_main
+                        has_any_data = True
+
+        if not has_any_data:
+            return []
+
+        return [MarketStatisticsItem(exchange="TWSE", date=iso_date, **kwargs).to_dict()]
+
+    def _get_market_indices(self, date: str) -> List[Dict[str, Any]]:
+        """抓取並解析指定交易日的上市全市場指數收盤行情 (MI_INDEX，指數資料自 2009-01-05 起)。"""
+        query_date = format_iso_date(date, "%Y%m%d")
+        iso_date = format_iso_date(date, "%Y-%m-%d")
+        raw_json = self._fetch_daily_stock_prices_json(query_date=query_date)
+        return self._parse_market_indices(data=raw_json, iso_date=iso_date)
+
+    def _get_market_statistics(self, date: str) -> List[Dict[str, Any]]:
+        """抓取並解析指定交易日的上市大盤成交統計與漲跌證券數合計 (MI_INDEX，統計自 2004-02-11 起)。"""
+        query_date = format_iso_date(date, "%Y%m%d")
+        iso_date = format_iso_date(date, "%Y-%m-%d")
+        raw_json = self._fetch_daily_stock_prices_json(query_date=query_date)
+        return self._parse_market_statistics(data=raw_json, iso_date=iso_date)
+
+    def _get_daily_market_summary(self, date: str) -> Dict[str, List[Dict[str, Any]]]:
+        """單次請求 MI_INDEX，同時回傳當日所有上市指數收盤行情 (indices) 與大盤統計／漲跌家數 (statistics)。"""
+        query_date = format_iso_date(date, "%Y%m%d")
+        iso_date = format_iso_date(date, "%Y-%m-%d")
+        raw_json = self._fetch_daily_stock_prices_json(query_date=query_date)
+        return {
+            "indices": self._parse_market_indices(data=raw_json, iso_date=iso_date),
+            "statistics": self._parse_market_statistics(data=raw_json, iso_date=iso_date),
+        }
+
+    def _fetch_taiex_ohlc_json(self, query_date: str) -> Dict[str, Any]:
+        """發送 GET 請求至 TWSE TAIEX/MI_5MINS_HIST 取得指定月份的發行量加權股價指數開高低收 JSON。"""
+        params = {
+            "date": query_date,
+            "response": "json",
+        }
+        response = self._request("GET", self.TAIEX_OHLC_URL, params=params)
+        return response.json()
+
+    def _parse_taiex_ohlc(self, data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """解析 TWSE TAIEX/MI_5MINS_HIST JSON 為 MarketIndexPriceItem list[dict]。"""
+        if data.get("stat") != "OK":
+            return []
+
+        rows = data.get("data")
+        if not isinstance(rows, list):
+            return []
+
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 5:
+                continue
+
+            iso_date = to_iso_date(row[0])
+            open_p = to_float(row[1])
+            high_p = to_float(row[2])
+            low_p = to_float(row[3])
+            close_p = to_float(row[4])
+
+            if (
+                iso_date is None
+                or open_p is None
+                or high_p is None
+                or low_p is None
+                or close_p is None
+            ):
+                continue
+
+            item = MarketIndexPriceItem(
+                exchange="TWSE",
+                index_type="price",
+                category="TWSE",
+                name="發行量加權股價指數",
+                date=iso_date,
+                open=open_p,
+                high=high_p,
+                low=low_p,
+                close=close_p,
+                change=None,
+                change_pct=None,
+            )
+            results.append(item.to_dict())
+
+        return results
+
+    def _get_taiex_ohlc(self, date: str) -> List[Dict[str, Any]]:
+        """抓取並解析指定日期所屬月份的發行量加權股價指數開高低收 (TAIEX/MI_5MINS_HIST，最早自 1999-01-05 起)。"""
+        query_date = format_iso_date(date, "%Y%m01")
+        raw_json = self._fetch_taiex_ohlc_json(query_date=query_date)
+        return self._parse_taiex_ohlc(data=raw_json)
 
     def _fetch_institutional_investors_json(self, query_date: str) -> Dict[str, Any]:
         """發送 GET 請求至 TWSE T86 API 取得指定日期的三大法人買賣超日報 JSON。"""

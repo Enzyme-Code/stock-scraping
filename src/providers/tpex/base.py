@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional
 
 from ..handler.base import BaseProvider
@@ -5,6 +6,8 @@ from ..handler.model import (
     ExRightAnnouncementItem,
     ExRightResultItem,
     InstitutionalInvestorItem,
+    MarketIndexPriceItem,
+    MarketStatisticsItem,
     StockPriceItem,
 )
 from ..utils import (
@@ -26,6 +29,12 @@ class Base(BaseProvider):
     )
     DAILY_QUOTES_URL: str = (
         "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes"
+    )
+    SECTOR_INDEX_URL: str = (
+        "https://www.tpex.org.tw/www/zh-tw/indexInfo/sectinx"
+    )
+    MARKET_HIGHLIGHT_URL: str = (
+        "https://www.tpex.org.tw/www/zh-tw/afterTrading/highlight"
     )
     INSTI_DAILY_URL: str = (
         "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade"
@@ -212,6 +221,130 @@ class Base(BaseProvider):
         iso_date = format_iso_date(date, "%Y-%m-%d")
         raw_json = self._fetch_daily_stock_prices_json(query_date=query_date)
         return self._parse_daily_stock_prices(data=raw_json, iso_date=iso_date)
+
+    def _fetch_market_indices_json(self, query_date: str) -> Dict[str, Any]:
+        """發送 GET 請求至 TPEx indexInfo/sectinx 取得指定日期的櫃買指數暨產業分類指數 JSON。"""
+        params = {
+            "date": query_date,
+            "id": "",
+            "response": "json",
+        }
+        response = self._request("GET", self.SECTOR_INDEX_URL, params=params)
+        return response.json()
+
+    def _parse_market_indices(
+        self, data: Dict[str, Any], iso_date: str
+    ) -> List[Dict[str, Any]]:
+        """解析 TPEx indexInfo/sectinx JSON 為 MarketIndexPriceItem list[dict]（含開高低收）。"""
+        tables = data.get("tables")
+        if not isinstance(tables, list) or not tables:
+            return []
+
+        first_table = tables[0]
+        if not isinstance(first_table, dict):
+            return []
+
+        rows = first_table.get("data")
+        if not isinstance(rows, list):
+            return []
+
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 6:
+                continue
+
+            # 早期資料類股名稱內含空白（例如 '紡 纖 類'），統一去除空白正規化
+            name = re.sub(r"\s+", "", clean_text(row[0]))
+            close_p = to_float(row[1])
+            change = to_float(row[2])
+            open_p = to_float(row[3])
+            high_p = to_float(row[4])
+            low_p = to_float(row[5])
+
+            if not name or close_p is None:
+                continue
+
+            item = MarketIndexPriceItem(
+                exchange="TPEX",
+                index_type="price",
+                category="TPEX",
+                name=name,
+                date=iso_date,
+                open=open_p,
+                high=high_p,
+                low=low_p,
+                close=close_p,
+                change=change,
+                change_pct=None,
+            )
+            results.append(item.to_dict())
+
+        return results
+
+    def _get_market_indices(self, date: str) -> List[Dict[str, Any]]:
+        """抓取並解析指定交易日的櫃買指數暨產業分類指數開高低收 (indexInfo/sectinx，最早自 2007-01-02 起)。"""
+        query_date = format_iso_date(date, "%Y/%m/%d")
+        iso_date = format_iso_date(date, "%Y-%m-%d")
+        raw_json = self._fetch_market_indices_json(query_date=query_date)
+        return self._parse_market_indices(data=raw_json, iso_date=iso_date)
+
+    def _fetch_market_statistics_json(self, query_date: str) -> Dict[str, Any]:
+        """發送 GET 請求至 TPEx afterTrading/highlight 取得指定日期的上櫃股票當日彙總資訊 JSON。"""
+        params = {
+            "date": query_date,
+            "id": "",
+            "response": "json",
+        }
+        response = self._request("GET", self.MARKET_HIGHLIGHT_URL, params=params)
+        return response.json()
+
+    def _parse_market_statistics(
+        self, data: Dict[str, Any], iso_date: str
+    ) -> List[Dict[str, Any]]:
+        """
+        解析 TPEx afterTrading/highlight JSON 為 MarketStatisticsItem list[dict]。
+        - 總資本額、總市值、總成交值原始單位為「佰萬元」，乘以 1,000,000 轉為「元」。
+        - 總成交股數原始單位為「張」，乘以 1,000 轉為「股」。
+        """
+        tables = data.get("tables")
+        if not isinstance(tables, list) or not tables:
+            return []
+
+        first_table = tables[0]
+        if not isinstance(first_table, dict):
+            return []
+
+        rows = first_table.get("data")
+        if not isinstance(rows, list) or not rows:
+            return []
+
+        row = rows[0]
+        if not isinstance(row, list) or len(row) < 13:
+            return []
+
+        item = MarketStatisticsItem(
+            exchange="TPEX",
+            date=iso_date,
+            listed_count=to_int(row[0]),
+            total_capital=to_int(row[1], multiplier=1_000_000),
+            total_market_cap=to_int(row[2], multiplier=1_000_000),
+            total_value=to_int(row[3], multiplier=1_000_000),
+            total_volume=to_int(row[4], multiplier=1_000),
+            up_count=to_int(row[7]),
+            limit_up_count=to_int(row[8]),
+            down_count=to_int(row[9]),
+            limit_down_count=to_int(row[10]),
+            unchanged_count=to_int(row[11]),
+            untraded_count=to_int(row[12]),
+        )
+        return [item.to_dict()]
+
+    def _get_market_statistics(self, date: str) -> List[Dict[str, Any]]:
+        """抓取並解析指定交易日的上櫃市場當日彙總資訊與漲跌家數 (afterTrading/highlight，最早自 2007-04-23 起)。"""
+        query_date = format_iso_date(date, "%Y/%m/%d")
+        iso_date = format_iso_date(date, "%Y-%m-%d")
+        raw_json = self._fetch_market_statistics_json(query_date=query_date)
+        return self._parse_market_statistics(data=raw_json, iso_date=iso_date)
 
     def _fetch_institutional_investors_json(self, query_date: str) -> Dict[str, Any]:
         """發送 GET 請求至 TPEx insti/dailyTrade API 取得指定日期的三大法人買賣超日報 JSON。"""
