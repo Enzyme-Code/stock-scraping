@@ -140,7 +140,7 @@ stock-scraping/
 | `sql/006_create_broker_trading.sql` | `market` | `market.broker_trading` | `(symbol_id, date, side, broker_name)` | `YahooClient.get_broker_trading`（僅存原始買賣股數） |
 | `sql/007_create_financial_metrics.sql` | `fundamental` | `fundamental.financial_metrics` | `(symbol_id, date, metric)` | `MopsFinClient`（長表設計，存季報 EPS、累計 EPS、NAV 等指標） |
 | `sql/008_create_exright_dividends.sql` | `fundamental` | `fundamental.exright_announcements`、`fundamental.exright_results` | `(symbol_id, date, ex_type)` | `TwseClient` / `TpexClient.get_exright_announcements` & `get_stock_dividend` |
-| `sql/009_create_market_indices.sql` | `info` / `market` | `info.market_indices`、`market.index_prices`、`market.market_statistics` | `(id)` / `(index_id, date)` / `(exchange, date)` | TWSE `MI_INDEX` & `TAIEX/MI_5MINS_HIST` + TPEx `sectinx` & `highlight`（市場指數主檔、指數日行情與大盤成交統計／漲跌家數） |
+| `sql/009_create_market_indices.sql` | `info` / `market` | `info.market_indices`、`market.index_prices`、`market.market_statistics` | `(id)` / `(index_id, date)` / `(exchange, date)` | TWSE `MI_INDEX` / `TAIEX/MI_5MINS_INDEX` / `TAIEX/MI_5MINS_HIST` + TPEx `sectinx` & `highlight`（市場指數主檔、指數日行情與大盤成交統計／漲跌家數） |
 
 - **Schema 職責**：
   - `info`：證券主檔與公司基本資訊（相對靜態）。
@@ -188,7 +188,7 @@ stock-scraping/
 | `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf")`；僅支援當日排行，僅存原始買賣股數 |
 | `src/pipelines/financial_metrics/` | `fundamental.financial_metrics` | 固定僅同步 `type = 'stock'`；預設抓取全部 34 項 `VALID_COMPARE_ITEMS` 並自動依年度累計計算 `CUMULATIVE_EPS`（可用 `--no-cumulative-eps` 關閉） |
 | `src/pipelines/exright_dividends/` | `fundamental.exright_announcements`、`fundamental.exright_results` | 支援 `--target`（`all`/`announcements`/`results`）；區間模式（`--start-date`）預設僅回補 `exright_results` |
-| `src/pipelines/market_indices/` | `info.market_indices`、`market.index_prices`、`market.market_statistics` | 支援 `--target`（`all`/`indices`/`taiex`/`statistics`）與 `--skip-existing`；TWSE `MI_INDEX` 單次請求同步收盤指數與大盤統計並保留 `MI_5MINS_HIST` 加權 OHLC 不被覆蓋，TPEx 整合 `sectinx`（OHLC）與 `highlight`（金額／股數統一為元／股） |
+| `src/pipelines/market_indices/` | `info.market_indices`、`market.index_prices`、`market.market_statistics` | 支援 `--target`（`all`/`indices`/`taiex`/`sector_ohlc`/`statistics`）與 `--skip-existing`；TWSE 整合 `MI_INDEX`（收盤指數＋大盤統計）、`MI_5MINS_INDEX`（38 條類股 OHLC，自 2004-10-15 起）與 `MI_5MINS_HIST`（1999～2004 加權 OHLC），TPEx 整合 `sectinx`（OHLC）與 `highlight`（元／股） |
 
 - **統一入口模式**：不另拆 `history.py`，一律由 `update.py` 透過 `--date`（單日/單月）與 `--start-date` / `--end-date`（區間回補）切換執行模式。
 - **避免無效重寫**：寫入資料庫統一呼叫 `db.upsert_many()`（預設 `only_if_changed=True`，以 `IS DISTINCT FROM` 判斷欄位確有變動才實際 `UPDATE` 與觸發 `updated_at`）。

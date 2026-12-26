@@ -562,7 +562,7 @@ def test_sync_market_indices_upserts_master_ohlc_close_only_and_statistics():
             }
         ],
     }
-    twse.get_taiex_ohlc.return_value = [
+    twse.get_sector_indices_ohlc.return_value = [
         {
             "exchange": "TWSE",
             "index_type": "price",
@@ -573,21 +573,21 @@ def test_sync_market_indices_upserts_master_ohlc_close_only_and_statistics():
             "high": 38100.0,
             "low": 37450.0,
             "close": 38040.02,
-            "change": None,
-            "change_pct": None,
+            "change": 768.89,
+            "change_pct": 2.06,
         },
         {
             "exchange": "TWSE",
             "index_type": "price",
             "category": "TWSE",
-            "name": "發行量加權股價指數",
-            "date": "2026-12-01",  # 區間外應過濾
-            "open": 36000.0,
-            "high": 36500.0,
-            "low": 35900.0,
-            "close": 36400.0,
-            "change": None,
-            "change_pct": None,
+            "name": "電子工業類指數",
+            "date": "2026-12-24",
+            "open": 1510.0,
+            "high": 1550.0,
+            "low": 1505.0,
+            "close": 1540.0,
+            "change": 40.0,
+            "change_pct": 2.67,
         },
     ]
     tpex = MagicMock()
@@ -630,10 +630,13 @@ def test_sync_market_indices_upserts_master_ohlc_close_only_and_statistics():
         twse_client=twse,
         tpex_client=tpex,
     )
-    assert summary["master"] == 3
+    # 4 unique indices: 加權、加權報酬、電子工業類、櫃買指數
+    assert summary["master"] == 4
     assert summary["statistics"] == 2
-    # 2 close-only (TWSE MI_INDEX) + 1 OHLC (TPEx sectinx) + 1 TAIEX OHLC (2026-12-24 only)
+    # 1 close-only (加權報酬) + 3 OHLC (加權、電子工業類、櫃買指數)
     assert summary["index_prices"] == 4
+    twse.get_sector_indices_ohlc.assert_called_once_with(date="2026-12-24")
+    twse.get_taiex_ohlc.assert_not_called()
 
     # 驗證 MI_INDEX 僅更新 close（不覆蓋 OHLC），而 OHLC 寫入更新 open/high/low/close
     price_upserts = [u for u in db.upserts if u["table"] == "index_prices"]
@@ -642,9 +645,33 @@ def test_sync_market_indices_upserts_master_ohlc_close_only_and_statistics():
         u for u in price_upserts if u["update_columns"] == ["open", "high", "low", "close"]
     ]
     assert len(close_only_calls) == 1
-    assert len(ohlc_calls) == 2
-    # TAIEX 2026-12-01 區間外應被過濾，只寫入 2026-12-24
-    taiex_upsert = ohlc_calls[-1]
-    assert len(taiex_upsert["records"]) == 1
-    assert taiex_upsert["records"][0]["date"] == "2026-12-24"
-    assert taiex_upsert["records"][0]["open"] == 37500.0
+    assert len(close_only_calls[0]["records"]) == 1
+    assert len(ohlc_calls) == 1
+    assert len(ohlc_calls[0]["records"]) == 3
+
+    # 驗證 --target taiex 仍可單獨回補 1999~2004 早期加權指數 OHLC
+    db.upserts.clear()
+    twse.get_taiex_ohlc.return_value = [
+        {
+            "exchange": "TWSE",
+            "index_type": "price",
+            "category": "TWSE",
+            "name": "發行量加權股價指數",
+            "date": "1999-01-05",
+            "open": 6310.41,
+            "high": 6310.41,
+            "low": 6111.64,
+            "close": 6152.43,
+            "change": None,
+            "change_pct": None,
+        }
+    ]
+    taiex_summary = sync_market_indices(
+        db,
+        target="taiex",
+        date="1999-01-05",
+        twse_client=twse,
+        tpex_client=tpex,
+    )
+    assert taiex_summary["index_prices"] == 1
+    twse.get_taiex_ohlc.assert_called_once_with(date="1999-01-01")

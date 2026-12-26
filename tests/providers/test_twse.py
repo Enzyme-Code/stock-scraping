@@ -297,6 +297,54 @@ def test_twse_get_daily_market_summary_and_taiex_ohlc():
     ]
 
 
+def test_twse_get_sector_indices_ohlc_skips_0900_and_normalizes_aliases():
+    """驗證 TwseClient.get_sector_indices_ohlc() 略過 09:00:00 前日基準列、聚合 OHLC 並正規化 4 個別名。"""
+    sample_5s = {
+        "stat": "OK",
+        "fields": [
+            "時間",
+            "發行量加權股價指數",
+            "未含金融保險股指數",
+            "電子類指數",
+        ],
+        "data": [
+            ["09:00:00", "37,271.13", "32,000.00", "1,500.00"],  # 前日收盤基準，應略過不納入 OHLC
+            ["09:00:05", "37,460.48", "32,100.00", "1,510.00"],
+            ["10:30:00", "38,215.63", "32,500.00", "1,550.00"],
+            ["11:15:00", "37,460.48", "32,050.00", "1,505.00"],
+            ["13:30:00", "38,040.02", "32,400.00", "1,540.00"],
+        ],
+    }
+    mock_session = MagicMock()
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = sample_5s
+    mock_session.request.return_value = mock_resp
+
+    client = TwseClient(session=mock_session, sleep_range=(0.0, 0.0))
+    rows = client.get_sector_indices_ohlc(date="2026-12-24")
+
+    assert len(rows) == 3
+    assert rows[0] == {
+        "exchange": "TWSE",
+        "index_type": "price",
+        "category": "TWSE",
+        "name": "發行量加權股價指數",
+        "date": "2026-12-24",
+        "open": 37460.48,
+        "high": 38215.63,
+        "low": 37460.48,
+        "close": 38040.02,
+        "change": 768.89,
+        "change_pct": 2.06,
+    }
+    assert rows[1]["name"] == "未含金融指數"
+    assert rows[2]["name"] == "電子工業類指數"
+    assert rows[2]["open"] == 1510.0
+    assert rows[2]["high"] == 1550.0
+    assert rows[2]["low"] == 1505.0
+    assert rows[2]["close"] == 1540.0
+
+
 def test_twse_get_institutional_investors_returns_cleaned_list_of_dicts():
     """驗證 TwseClient.get_institutional_investors() 正確回傳三大法人明細 list[dict] (排除小計/合計)。"""
     sample_json = {
@@ -627,6 +675,8 @@ def test_twse_client_error_handler_invalid_params_and_retries():
         client.get_market_indices(date="2026/12/24")
     with pytest.raises(ValueError):
         client.get_taiex_ohlc(date="20261201")
+    with pytest.raises(ValueError):
+        client.get_sector_indices_ohlc(date="2026/12/24")
     with pytest.raises(ValueError):
         client.get_market_statistics(date="2026/12/24")
     with pytest.raises(ValueError):
