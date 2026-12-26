@@ -151,3 +151,13 @@ class MarketStatisticsItem(BaseModel):
     market_unchanged_count: Optional[int] = None     # 整體市場持平證券數 (TWSE)
     market_untraded_count: Optional[int] = None      # 整體市場未成交證券數 (TWSE)
     market_no_comparison_count: Optional[int] = None # 整體市場無比價證券數 (TWSE)
+
+
+@dataclass
+class HolidayScheduleItem(BaseModel):
+    """TWSE 官方市場開休市日期表 (holidaySchedule) 資料模型。"""
+
+    date: str                    # 日期 (ISO 格式: YYYY-MM-DD)
+    name: str                    # 名稱 (例如 '中華民國開國紀念日', '國曆新年開始交易日', '市場無交易，僅辦理結算交割作業')
+    description: Optional[str]   # 說明
+    is_trading_day: bool         # 是否為開盤交易日 (開始交易日/最後交易日為 True；休市日與僅交割日為 False)

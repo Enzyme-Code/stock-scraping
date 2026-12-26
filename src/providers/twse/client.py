@@ -160,3 +160,15 @@ class Client(Base):
             清洗後的上市除權除息計算結果明細 list[dict]。
         """
         return self._get_stock_dividend(start_date=start_date, end_date=end_date)
+
+    def get_holiday_schedule(self, year: int) -> List[Dict[str, Any]]:
+        """
+        取得指定西元年度的臺灣證券交易所官方市場開休市日期表 (holidaySchedule)。
+
+        Args:
+            year: 西元年份整數，例如 2026。
+
+        Returns:
+            清洗後的開休市日期明細 list[dict]（含 is_trading_day 區分休市日與開始／最後交易日）。
+        """
+        return self._get_holiday_schedule(year=year)

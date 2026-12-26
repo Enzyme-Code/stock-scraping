@@ -6,6 +6,7 @@ from ..handler.base import BaseProvider
 from ..handler.model import (
     ExRightAnnouncementItem,
     ExRightResultItem,
+    HolidayScheduleItem,
     InstitutionalInvestorItem,
     MarketIndexPriceItem,
     MarketStatisticsItem,
@@ -67,6 +68,9 @@ class Base(BaseProvider):
     MARGIN_TWT93U_URL: str = "https://www.twse.com.tw/rwd/zh/marginTrading/TWT93U"
     EX_RIGHT_TWT48U_URL: str = "https://www.twse.com.tw/rwd/zh/exRight/TWT48U"
     EX_RIGHT_TWT49U_URL: str = "https://www.twse.com.tw/rwd/zh/exRight/TWT49U"
+    HOLIDAY_SCHEDULE_URL: str = (
+        "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule"
+    )
 
     def _fetch_isin_html(self, str_mode: int) -> str:
         """
@@ -1023,3 +1027,58 @@ class Base(BaseProvider):
             start_date=q_start, end_date=q_end
         )
         return self._parse_stock_dividend(data=raw_json)
+
+    def _fetch_holiday_schedule_json(self, year: int) -> Dict[str, Any]:
+        """發送 GET 請求至 TWSE holidaySchedule API 取得指定年度市場開休市日期表 JSON。"""
+        params = {
+            "date": f"{year:04d}0101",
+            "response": "json",
+        }
+        response = self._request("GET", self.HOLIDAY_SCHEDULE_URL, params=params)
+        return response.json()
+
+    @staticmethod
+    def _is_trading_day_notice(name: str) -> bool:
+        """判斷開休市日期表的該列是否屬於「有交易」的備註列（如開始交易日、最後交易日）。"""
+        if "無交易" in name:
+            return False
+        return "開始交易" in name or "最後交易" in name
+
+    def _parse_holiday_schedule(self, data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """解析 TWSE holidaySchedule JSON 並清洗為 HolidayScheduleItem list[dict]。"""
+        stat = str(data.get("stat") or "").lower()
+        if stat != "ok":
+            return []
+
+        rows = data.get("data")
+        if not isinstance(rows, list):
+            return []
+
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 2:
+                continue
+
+            iso_date = to_iso_date(row[0])
+            name = clean_text(row[1])
+            raw_desc = clean_text(row[2]) if len(row) > 2 else ""
+            description = re.sub(r"\s+", " ", raw_desc) if raw_desc else None
+            if not iso_date or not name:
+                continue
+
+            item = HolidayScheduleItem(
+                date=iso_date,
+                name=name,
+                description=description,
+                is_trading_day=self._is_trading_day_notice(name),
+            )
+            results.append(item.to_dict())
+
+        return results
+
+    def _get_holiday_schedule(self, year: int) -> List[Dict[str, Any]]:
+        """抓取並解析指定西元年度的 TWSE 官方市場開休市日期表 (holidaySchedule)。"""
+        if not isinstance(year, int) or isinstance(year, bool) or year < 1990 or year > 2100:
+            raise ValueError(f"Invalid year '{year}'. Expected integer between 1990 and 2100.")
+        raw_json = self._fetch_holiday_schedule_json(year=year)
+        return self._parse_holiday_schedule(data=raw_json)
