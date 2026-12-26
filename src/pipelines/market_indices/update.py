@@ -2,13 +2,14 @@
 
 對應資料表：
 - `info.market_indices`（指數主檔）
-- `market.index_prices`（指數日行情：TWSE MI_INDEX 全指數收盤價 + TAIEX/MI_5MINS_HIST 加權開高低收、TPEx sectinx 開高低收）
+- `market.index_prices`（指數日行情：TWSE MI_INDEX 全指數收盤價 + TAIEX/MI_5MINS_INDEX 38 條上市類股開高低收 + TAIEX/MI_5MINS_HIST 1999 年起加權開高低收、TPEx sectinx 開高低收）
 - `market.market_statistics`（大盤成交統計與漲跌家數：TWSE MI_INDEX、TPEx afterTrading/highlight）
 
 使用方式：
     python -m src.pipelines.market_indices.update
     python -m src.pipelines.market_indices.update --date 2026-12-24
-    python -m src.pipelines.market_indices.update --target taiex --start-date 1999-01-05 --skip-existing
+    python -m src.pipelines.market_indices.update --target taiex --start-date 1999-01-05 --end-date 2004-10-14
+    python -m src.pipelines.market_indices.update --target sector_ohlc --start-date 2004-10-15 --skip-existing
     python -m src.pipelines.market_indices.update --market twse --start-date 2009-01-05 --skip-existing
     python -m src.pipelines.market_indices.update --market tpex --start-date 2007-01-02 --skip-existing
 """
@@ -41,7 +42,8 @@ from ._utils import (
     transform_statistics_rows,
 )
 
-TargetLiteral = Literal["all", "indices", "taiex", "statistics"]
+TargetLiteral = Literal["all", "indices", "taiex", "sector_ohlc", "statistics"]
+TWSE_SECTOR_OHLC_START_DATE = "2004-10-15"
 
 
 def _fetch_index_id_map(db: DatabaseConnector) -> dict[IndexKey, int]:
@@ -172,9 +174,9 @@ def sync_market_indices(
     log: LogClient | None = None,
 ) -> dict[str, int]:
     """同步市場指數主檔、指數日行情與大盤統計／漲跌家數。"""
-    if target not in ("all", "indices", "taiex", "statistics"):
+    if target not in ("all", "indices", "taiex", "sector_ohlc", "statistics"):
         raise ValueError(
-            f"Invalid target '{target}'. Expected one of: 'all', 'indices', 'taiex', 'statistics'."
+            f"Invalid target '{target}'. Expected one of: 'all', 'indices', 'taiex', 'sector_ohlc', 'statistics'."
         )
 
     resolved_start, resolved_end = resolve_date_mode(
@@ -189,24 +191,29 @@ def sync_market_indices(
     tpex = tpex_client or TpexClient()
 
     run_indices = target in ("all", "indices")
-    run_taiex = target in ("all", "indices", "taiex") and "TWSE" in exchanges
+    run_sector_ohlc = target in ("all", "indices", "sector_ohlc") and "TWSE" in exchanges
+    # 2004-10-15 起 MI_5MINS_INDEX 已含完整加權 OHLC；僅在指定 --target taiex 或區間早於 2004-10-15 時補跑 MI_5MINS_HIST
+    run_taiex = "TWSE" in exchanges and (
+        target == "taiex"
+        or (target in ("all", "indices") and resolved_start < TWSE_SECTOR_OHLC_START_DATE)
+    )
     run_stats = target in ("all", "statistics")
 
     summary = {"master": 0, "index_prices": 0, "statistics": 0}
     failed_count = 0
 
     index_id_map: dict[IndexKey, int] = (
-        _fetch_index_id_map(db) if (run_indices or run_taiex) else {}
+        _fetch_index_id_map(db) if (run_indices or run_sector_ohlc or run_taiex) else {}
     )
 
-    # 1. 每日端點：TWSE MI_INDEX（單次請求同時取指數與大盤統計）、TPEx sectinx & highlight
-    if run_indices or run_stats:
+    # 1. 每日端點：TWSE MI_INDEX（收盤指數＋大盤統計）、TWSE MI_5MINS_INDEX（38 條類股 OHLC）、TPEx sectinx & highlight
+    if run_indices or run_sector_ohlc or run_stats:
         target_dates = iter_weekdays(resolved_start, resolved_end)
         existing_twse_idx = (
             _fetch_existing_dates(
                 db, kind="indices", start_date=resolved_start, end_date=resolved_end, exchange="TWSE"
             )
-            if (skip_existing and run_indices and "TWSE" in exchanges)
+            if (skip_existing and (run_indices or run_sector_ohlc) and "TWSE" in exchanges)
             else set()
         )
         existing_twse_stats = (
@@ -253,6 +260,23 @@ def sync_market_indices(
                         if log:
                             log.exception(
                                 "抓取 TWSE 市場指數／大盤統計失敗",
+                                stage="EXTRACT",
+                                date=target_date,
+                            )
+
+                need_sector_ohlc = (
+                    run_sector_ohlc
+                    and target_date >= TWSE_SECTOR_OHLC_START_DATE
+                    and not (skip_existing and target_date in existing_twse_idx)
+                )
+                if need_sector_ohlc:
+                    try:
+                        day_indices.extend(twse.get_sector_indices_ohlc(date=target_date))
+                    except Exception:
+                        failed_count += 1
+                        if log:
+                            log.exception(
+                                "抓取 TWSE 每 5 秒類股指數開高低收失敗",
                                 stage="EXTRACT",
                                 date=target_date,
                             )
@@ -377,7 +401,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--target",
-        choices=("all", "indices", "taiex", "statistics"),
+        choices=("all", "indices", "taiex", "sector_ohlc", "statistics"),
         default="all",
         help="Target dataset(s) to sync (default: all).",
     )
