@@ -53,6 +53,7 @@ def test_repo_sql_files_exist_in_order_and_cover_all_planned_tables():
         "006_create_broker_trading.sql",
         "007_create_financial_metrics.sql",
         "008_create_exright_dividends.sql",
+        "009_create_market_indices.sql",
     ]
 
     combined = "\n".join(f.read_text(encoding="utf-8") for f in files)
@@ -62,10 +63,13 @@ def test_repo_sql_files_exist_in_order_and_cover_all_planned_tables():
     for table in (
         "info.stocks_list",
         "info.company_profiles",
+        "info.market_indices",
         "market.stock_prices",
         "market.institutional_investors",
         "market.margin_trading",
         "market.broker_trading",
+        "market.index_prices",
+        "market.market_statistics",
         "fundamental.financial_metrics",
         "fundamental.exright_announcements",
         "fundamental.exright_results",
@@ -82,11 +86,15 @@ def test_repo_sql_files_exist_in_order_and_cover_all_planned_tables():
     ):
         assert required_fragment in stocks_list_sql
 
-    # 確認 002 ~ 008 所有子表皆透過 symbol_id 外鍵關聯 info.stocks_list(id)
-    for child_file in files[2:]:
+    # 確認 002 ~ 008 個股子表皆透過 symbol_id 外鍵關聯 info.stocks_list(id)
+    for child_file in files[2:9]:
         content = child_file.read_text(encoding="utf-8")
         assert "symbol_id" in content
         assert "REFERENCES info.stocks_list (id)" in content
+
+    # 確認 009 指數行情表透過 index_id 關聯 info.market_indices(id)
+    indices_sql = (DEFAULT_SQL_DIR / "009_create_market_indices.sql").read_text(encoding="utf-8")
+    assert "REFERENCES info.market_indices (id)" in indices_sql
 
 
 def test_run_init_db_executes_all_sql_in_order_and_picks_up_new_files(tmp_path: Path):

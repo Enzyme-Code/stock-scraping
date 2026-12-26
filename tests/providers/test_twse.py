@@ -190,6 +190,113 @@ def test_twse_get_daily_stock_prices_parses_mi_index_signs_and_skips_untraded():
     assert data[2]["price_change"] == 0.0
 
 
+def test_twse_get_daily_market_summary_and_taiex_ohlc():
+    """驗證 TwseClient 的 MI_INDEX 指數／大盤統計解析與 TAIEX/MI_5MINS_HIST 加權指數 OHLC 解析。"""
+    sample_mi_index = {
+        "stat": "OK",
+        "date": "20261224",
+        "tables": [
+            {
+                "title": "115年12月24日 價格指數(臺灣證券交易所)",
+                "fields": ["指數", "收盤指數", "漲跌(+/-)", "漲跌點數", "漲跌百分比(%)", "特殊處理註記"],
+                "data": [
+                    ["發行量加權股價指數", "38,040.02", "<p style ='color:red'>+</p>", "768.89", "2.06", ""]
+                ],
+            },
+            {
+                "title": "報酬指數(跨市場)",
+                "fields": ["報酬指數", "收盤指數", "漲跌(+/-)", "漲跌點數", "漲跌百分比(%)", "特殊處理註記"],
+                "data": [
+                    ["臺灣生技報酬指數", "4,861.35", "<p style ='color:green'>-</p>", "20.00", "-0.41", ""]
+                ],
+            },
+            {
+                "title": "115年12月24日 大盤統計資訊",
+                "fields": ["成交統計", "成交金額(元)", "成交股數(股)", "成交筆數"],
+                "data": [
+                    ["1.一般股票", "543,784,363,980", "3,480,357,971", "2,301,708"],
+                    ["證券合計(1+6+14+15)", "545,221,015,729", "3,491,141,835", "2,308,921"],
+                    ["總計(1~15)", "588,294,518,817", "7,991,929,712", "2,868,682"],
+                ],
+            },
+            {
+                "title": "漲跌證券數合計",
+                "fields": ["類型", "整體市場", "股票"],
+                "data": [
+                    ["上漲(漲停)", "5,024(48)", "651(18)"],
+                    ["下跌(跌停)", "4,695(139)", "321(1)"],
+                    ["持平", "798", "105"],
+                    ["未成交", "29,203", "7"],
+                    ["無比價", "2,935", "7"],
+                ],
+            },
+        ],
+    }
+    sample_taiex_hist = {
+        "stat": "OK",
+        "data": [
+            ["115/12/24", "37,500.00", "38,100.00", "37,450.00", "38,040.02"]
+        ],
+    }
+    mock_session = MagicMock()
+    resp_mi = MagicMock()
+    resp_mi.json.return_value = sample_mi_index
+    resp_taiex = MagicMock()
+    resp_taiex.json.return_value = sample_taiex_hist
+    mock_session.request.side_effect = [resp_mi, resp_taiex]
+
+    client = TwseClient(session=mock_session, sleep_range=(0.0, 0.0))
+    summary = client.get_daily_market_summary(date="2026-12-24")
+
+    assert len(summary["indices"]) == 2
+    assert summary["indices"][0] == {
+        "exchange": "TWSE",
+        "index_type": "price",
+        "category": "TWSE",
+        "name": "發行量加權股價指數",
+        "date": "2026-12-24",
+        "open": None,
+        "high": None,
+        "low": None,
+        "close": 38040.02,
+        "change": 768.89,
+        "change_pct": 2.06,
+    }
+    assert summary["indices"][1]["index_type"] == "return"
+    assert summary["indices"][1]["category"] == "CROSS_MARKET"
+    assert summary["indices"][1]["change"] == -20.0
+
+    assert len(summary["statistics"]) == 1
+    stat = summary["statistics"][0]
+    assert stat["exchange"] == "TWSE"
+    assert stat["total_value"] == 588294518817
+    assert stat["stock_value"] == 545221015729
+    assert stat["up_count"] == 651
+    assert stat["limit_up_count"] == 18
+    assert stat["down_count"] == 321
+    assert stat["limit_down_count"] == 1
+    assert stat["market_up_count"] == 5024
+    assert stat["market_limit_up_count"] == 48
+    assert stat["no_comparison_count"] == 7
+
+    taiex_rows = client.get_taiex_ohlc(date="2026-12-24")
+    assert taiex_rows == [
+        {
+            "exchange": "TWSE",
+            "index_type": "price",
+            "category": "TWSE",
+            "name": "發行量加權股價指數",
+            "date": "2026-12-24",
+            "open": 37500.0,
+            "high": 38100.0,
+            "low": 37450.0,
+            "close": 38040.02,
+            "change": None,
+            "change_pct": None,
+        }
+    ]
+
+
 def test_twse_get_institutional_investors_returns_cleaned_list_of_dicts():
     """驗證 TwseClient.get_institutional_investors() 正確回傳三大法人明細 list[dict] (排除小計/合計)。"""
     sample_json = {
@@ -516,6 +623,12 @@ def test_twse_client_error_handler_invalid_params_and_retries():
         client.get_stock_price(symbol="   ", date="2026-10-28")
     with pytest.raises(ValueError):
         client.get_daily_stock_prices(date="2004/02/11")
+    with pytest.raises(ValueError):
+        client.get_market_indices(date="2026/12/24")
+    with pytest.raises(ValueError):
+        client.get_taiex_ohlc(date="20261201")
+    with pytest.raises(ValueError):
+        client.get_market_statistics(date="2026/12/24")
     with pytest.raises(ValueError):
         client.get_institutional_investors(date="2026/11/06")
     with pytest.raises(ValueError):

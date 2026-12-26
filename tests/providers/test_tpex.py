@@ -139,6 +139,72 @@ def test_tpex_get_daily_stock_prices_parses_shares_and_exright_marker():
     assert data[1]["volume"] == 191936
 
 
+def test_tpex_get_market_indices_and_statistics():
+    """驗證 TpexClient.get_market_indices()（含 OHLC 與去空白正規化）與 get_market_statistics()（單位換算）。"""
+    sample_sectinx = {
+        "tables": [
+            {
+                "data": [
+                    ["紡 纖 類", "100.31", "0.21", "100.10", "100.34", "99.47"],
+                    ["櫃買指數", "290.22", "-0.28", "290.50", "291.00", "289.80"],
+                ]
+            }
+        ]
+    }
+    sample_highlight = {
+        "tables": [
+            {
+                "data": [
+                    [
+                        "903", "849,432", "8,149,052", "140,946", "693,105",
+                        "290.22", "0.28", "477", "27", "305", "5", "89", "32",
+                    ]
+                ]
+            }
+        ]
+    }
+    mock_session = MagicMock()
+    resp_idx = MagicMock()
+    resp_idx.json.return_value = sample_sectinx
+    resp_stat = MagicMock()
+    resp_stat.json.return_value = sample_highlight
+    mock_session.request.side_effect = [resp_idx, resp_stat]
+
+    client = TpexClient(session=mock_session, sleep_range=(0.0, 0.0))
+    indices = client.get_market_indices(date="2026-12-24")
+    assert len(indices) == 2
+    assert indices[0] == {
+        "exchange": "TPEX",
+        "index_type": "price",
+        "category": "TPEX",
+        "name": "紡纖類",
+        "date": "2026-12-24",
+        "open": 100.1,
+        "high": 100.34,
+        "low": 99.47,
+        "close": 100.31,
+        "change": 0.21,
+        "change_pct": None,
+    }
+    assert indices[1]["name"] == "櫃買指數"
+    assert indices[1]["change"] == -0.28
+
+    stats = client.get_market_statistics(date="2026-12-24")
+    assert len(stats) == 1
+    assert stats[0]["exchange"] == "TPEX"
+    assert stats[0]["listed_count"] == 903
+    assert stats[0]["total_capital"] == 849432000000
+    assert stats[0]["total_market_cap"] == 8149052000000
+    assert stats[0]["total_value"] == 140946000000
+    assert stats[0]["total_volume"] == 693105000
+    assert stats[0]["up_count"] == 477
+    assert stats[0]["limit_up_count"] == 27
+    assert stats[0]["down_count"] == 305
+    assert stats[0]["limit_down_count"] == 5
+    assert stats[0]["unchanged_count"] == 89
+    assert stats[0]["untraded_count"] == 32
+
+
 def test_tpex_get_institutional_investors_returns_cleaned_list_of_dicts():
     """驗證 TpexClient.get_institutional_investors() 正確回傳三大法人明細 list[dict] (排除小計/合計)。"""
     sample_json = {
@@ -456,6 +522,10 @@ def test_tpex_client_error_handler_invalid_params_and_retries():
         client.get_stock_price(symbol="", date="2026-10-01")
     with pytest.raises(ValueError):
         client.get_daily_stock_prices(date="2007/04/23")
+    with pytest.raises(ValueError):
+        client.get_market_indices(date="2026/12/24")
+    with pytest.raises(ValueError):
+        client.get_market_statistics(date="20261224")
     with pytest.raises(ValueError):
         client.get_institutional_investors(date="20261106")
     with pytest.raises(ValueError):

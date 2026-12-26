@@ -11,6 +11,7 @@ from src.pipelines.financial_metrics import sync_financial_metrics
 from src.pipelines.financial_metrics._utils import DEFAULT_METRICS, compute_cumulative_eps
 from src.pipelines.institutional_investors import sync_institutional_investors
 from src.pipelines.margin_trading import sync_margin_trading
+from src.pipelines.market_indices import sync_market_indices
 from src.pipelines.stock_list import sync_stock_list
 from src.pipelines.stock_prices import sync_stock_prices
 from src.providers.mops_fin.model import VALID_COMPARE_ITEMS
@@ -26,6 +27,7 @@ class _FakeDB:
         ]
         self.existing_profile_ids: set[int] = set()
         self.existing_dates: set[str] = set()
+        self.market_indices: list[dict[str, Any]] = []
         self.upserts: list[dict[str, Any]] = []
 
     @contextmanager
@@ -45,6 +47,8 @@ class _FakeDB:
             return rows
         if "FROM info.company_profiles" in sql_str:
             return [{"symbol_id": sid} for sid in sorted(self.existing_profile_ids)]
+        if "FROM info.market_indices" in sql_str:
+            return list(self.market_indices)
         if "SELECT DISTINCT" in sql_str or "SELECT date FROM market.stock_prices" in sql_str:
             return [{"date": d} for d in sorted(self.existing_dates)]
         return []
@@ -59,6 +63,26 @@ class _FakeDB:
         batch_size: int | None = None,
         merge_jsonb_columns: tuple[str, ...] = (),
     ) -> int:
+        if (schema, table) == ("info", "market_indices"):
+            existing_keys = {
+                (r["exchange"], r["index_type"], r["category"], r["name"])
+                for r in self.market_indices
+            }
+            next_id = max((int(r["id"]) for r in self.market_indices), default=0) + 1
+            for rec in records:
+                key = (rec["exchange"], rec["index_type"], rec["category"], rec["name"])
+                if key not in existing_keys:
+                    self.market_indices.append(
+                        {
+                            "id": next_id,
+                            "exchange": rec["exchange"],
+                            "index_type": rec["index_type"],
+                            "category": rec["category"],
+                            "name": rec["name"],
+                        }
+                    )
+                    existing_keys.add(key)
+                    next_id += 1
         self.upserts.append(
             {
                 "schema": schema,
@@ -484,3 +508,143 @@ def test_sync_exright_dividends_single_day_vs_range_mode():
     # Range mode defaults to backfilling results only
     assert range_summary == {"announcements": 0, "results": 1}
     assert db.upserts[0]["table"] == "exright_results"
+
+
+def test_sync_market_indices_upserts_master_ohlc_close_only_and_statistics():
+    db = _FakeDB()
+    twse = MagicMock()
+    twse.get_daily_market_summary.return_value = {
+        "indices": [
+            {
+                "exchange": "TWSE",
+                "index_type": "price",
+                "category": "TWSE",
+                "name": "發行量加權股價指數",
+                "date": "2026-12-24",
+                "open": None,
+                "high": None,
+                "low": None,
+                "close": 38040.02,
+                "change": 768.89,
+                "change_pct": 2.06,
+            },
+            {
+                "exchange": "TWSE",
+                "index_type": "return",
+                "category": "TWSE",
+                "name": "發行量加權股價報酬指數",
+                "date": "2026-12-24",
+                "open": None,
+                "high": None,
+                "low": None,
+                "close": 88099.85,
+                "change": 1780.73,
+                "change_pct": 2.06,
+            },
+        ],
+        "statistics": [
+            {
+                "exchange": "TWSE",
+                "date": "2026-12-24",
+                "total_value": 588294518817,
+                "total_volume": 7991929712,
+                "total_transactions": 2868682,
+                "stock_value": 545221015729,
+                "stock_volume": 3491141835,
+                "stock_transactions": 2308921,
+                "up_count": 651,
+                "limit_up_count": 18,
+                "down_count": 321,
+                "limit_down_count": 1,
+                "unchanged_count": 105,
+                "untraded_count": 7,
+                "no_comparison_count": 7,
+            }
+        ],
+    }
+    twse.get_taiex_ohlc.return_value = [
+        {
+            "exchange": "TWSE",
+            "index_type": "price",
+            "category": "TWSE",
+            "name": "發行量加權股價指數",
+            "date": "2026-12-24",
+            "open": 37500.0,
+            "high": 38100.0,
+            "low": 37450.0,
+            "close": 38040.02,
+            "change": None,
+            "change_pct": None,
+        },
+        {
+            "exchange": "TWSE",
+            "index_type": "price",
+            "category": "TWSE",
+            "name": "發行量加權股價指數",
+            "date": "2026-12-01",  # 區間外應過濾
+            "open": 36000.0,
+            "high": 36500.0,
+            "low": 35900.0,
+            "close": 36400.0,
+            "change": None,
+            "change_pct": None,
+        },
+    ]
+    tpex = MagicMock()
+    tpex.get_market_indices.return_value = [
+        {
+            "exchange": "TPEX",
+            "index_type": "price",
+            "category": "TPEX",
+            "name": "櫃買指數",
+            "date": "2026-12-24",
+            "open": 290.5,
+            "high": 291.0,
+            "low": 289.8,
+            "close": 290.22,
+            "change": 0.28,
+            "change_pct": None,
+        }
+    ]
+    tpex.get_market_statistics.return_value = [
+        {
+            "exchange": "TPEX",
+            "date": "2026-12-24",
+            "listed_count": 903,
+            "total_capital": 849432000000,
+            "total_market_cap": 8149052000000,
+            "total_value": 140946000000,
+            "total_volume": 693105000,
+            "up_count": 477,
+            "limit_up_count": 27,
+            "down_count": 305,
+            "limit_down_count": 5,
+            "unchanged_count": 89,
+            "untraded_count": 32,
+        }
+    ]
+
+    summary = sync_market_indices(
+        db,
+        date="2026-12-24",
+        twse_client=twse,
+        tpex_client=tpex,
+    )
+    assert summary["master"] == 3
+    assert summary["statistics"] == 2
+    # 2 close-only (TWSE MI_INDEX) + 1 OHLC (TPEx sectinx) + 1 TAIEX OHLC (2026-12-24 only)
+    assert summary["index_prices"] == 4
+
+    # 驗證 MI_INDEX 僅更新 close（不覆蓋 OHLC），而 OHLC 寫入更新 open/high/low/close
+    price_upserts = [u for u in db.upserts if u["table"] == "index_prices"]
+    close_only_calls = [u for u in price_upserts if u["update_columns"] == ["close"]]
+    ohlc_calls = [
+        u for u in price_upserts if u["update_columns"] == ["open", "high", "low", "close"]
+    ]
+    assert len(close_only_calls) == 1
+    assert len(ohlc_calls) == 2
+    # TAIEX 2026-12-01 區間外應被過濾，只寫入 2026-12-24
+    taiex_upsert = ohlc_calls[-1]
+    assert len(taiex_upsert["records"]) == 1
+    assert taiex_upsert["records"][0]["date"] == "2026-12-24"
+    assert taiex_upsert["records"][0]["open"] == 37500.0
