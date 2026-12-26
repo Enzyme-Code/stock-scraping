@@ -41,10 +41,10 @@ CREATE TABLE IF NOT EXISTS market.index_prices (
                                REFERENCES info.market_indices (id)
                                ON DELETE RESTRICT,
     date        DATE           NOT NULL,
-    open        NUMERIC(12, 4),
-    high        NUMERIC(12, 4),
-    low         NUMERIC(12, 4),
-    close       NUMERIC(12, 4) NOT NULL,
+    open        NUMERIC,
+    high        NUMERIC,
+    low         NUMERIC,
+    close       NUMERIC        NOT NULL,
     created_at  TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
     updated_at  TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
     PRIMARY KEY (index_id, date)
