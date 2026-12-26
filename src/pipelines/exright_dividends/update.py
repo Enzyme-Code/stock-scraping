@@ -17,6 +17,7 @@ from src.pipelines.utils import (
     add_market_arg,
     attach_symbol_id,
     fetch_symbol_id_map,
+    is_trading_day,
     resolve_date_mode,
 )
 from src.providers import TpexClient, TwseClient
@@ -169,13 +170,24 @@ def sync_exright_dividends(
         end_date=end_date,
     )
     is_range_mode = start_date is not None
+    summary = {"announcements": 0, "results": 0}
+
+    if not is_range_mode and target != "announcements":
+        if not is_trading_day(db, resolved_start, log=log):
+            if log:
+                log.info(
+                    "指定日期為休市日，略過除權息同步",
+                    stage="PRECHECK",
+                    date=resolved_start,
+                )
+            return summary
+
     markets_to_fetch = ("twse", "tpex") if market == "all" else (market,)
     symbol_id_map = fetch_symbol_id_map(db, market=market)
 
     twse = twse_client or TwseClient()
     tpex = tpex_client or TpexClient()
 
-    summary = {"announcements": 0, "results": 0}
     failed_count = 0
 
     run_announcements = target == "announcements" or (

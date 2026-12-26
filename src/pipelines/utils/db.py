@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any, Mapping, Sequence
 
 from src.storage import DatabaseConnector
 from src.utils.logging import LogClient
+
+from .dates import iter_weekdays
 
 MARKET_TO_EXCHANGE: dict[str, str] = {
     "twse": "TWSE",
@@ -200,3 +203,80 @@ def fetch_existing_dates_by_symbol(
         },
     )
     return {str(row["date"]) for row in rows}
+
+
+def resolve_trading_dates(
+    db: DatabaseConnector,
+    start_date: str,
+    end_date: str,
+    *,
+    exchange: str = "TWSE",
+    log: LogClient | None = None,
+) -> list[str]:
+    """
+    查詢 info.trading_calendar 取得 [start_date, end_date] 區間內的實際開盤交易日清單：
+    - 日曆表有紀錄者以 `is_trading_day` 為準（含 2018 年前週六補班開盤日，並跳過所有國定假日與颱風假）。
+    - 日曆表無紀錄的日期（或尚未建表時）自動安全退回平日判斷（週一～週五），避免漏抓。
+    """
+    start = date.fromisoformat(start_date.strip())
+    end = date.fromisoformat(end_date.strip())
+    if start > end:
+        raise ValueError(
+            f"start_date ({start_date}) cannot be after end_date ({end_date})."
+        )
+
+    cal_map: dict[str, bool] = {}
+    try:
+        rows = db.execute(
+            "SELECT date, is_trading_day FROM info.trading_calendar "
+            "WHERE exchange = %(exchange)s "
+            "AND date BETWEEN %(start_date)s AND %(end_date)s",
+            {
+                "exchange": exchange.strip().upper(),
+                "start_date": start_date.strip(),
+                "end_date": end_date.strip(),
+            },
+        )
+        cal_map = {str(row["date"]): bool(row["is_trading_day"]) for row in rows}
+    except Exception:
+        if log:
+            log.warning(
+                "讀取 info.trading_calendar 失敗，將退回平日判斷 (iter_weekdays)",
+                stage="PRECHECK",
+            )
+        return iter_weekdays(start_date, end_date)
+
+    if not cal_map:
+        return iter_weekdays(start_date, end_date)
+
+    trading_dates: list[str] = []
+    cur = start
+    while cur <= end:
+        iso = cur.isoformat()
+        if iso in cal_map:
+            if cal_map[iso]:
+                trading_dates.append(iso)
+        elif cur.weekday() < 5:
+            trading_dates.append(iso)
+        cur += timedelta(days=1)
+
+    return trading_dates
+
+
+def is_trading_day(
+    db: DatabaseConnector,
+    target_date: str,
+    *,
+    exchange: str = "TWSE",
+    log: LogClient | None = None,
+) -> bool:
+    """啟動前預判指定日期是否為開盤交易日（查 info.trading_calendar，無資料時退回平日判斷）。"""
+    return bool(
+        resolve_trading_dates(
+            db,
+            target_date,
+            target_date,
+            exchange=exchange,
+            log=log,
+        )
+    )

@@ -23,8 +23,10 @@ from .db import (
     fetch_existing_market_dates,
     fetch_symbol_id_map,
     fetch_target_stocks,
+    is_trading_day,
     normalize_exchange,
     resolve_exchanges,
+    resolve_trading_dates,
 )
 
 from .translation import to_simplified, to_traditional
@@ -43,12 +45,14 @@ __all__ = [
     "fetch_symbol_id_map",
     "fetch_target_stocks",
     "get_taipei_tz",
+    "is_trading_day",
     "iter_month_starts",
     "iter_weekdays",
     "normalize_exchange",
     "parse_csv_list",
     "resolve_date_mode",
     "resolve_exchanges",
+    "resolve_trading_dates",
     "to_simplified",
     "to_traditional",
     "today_taipei",

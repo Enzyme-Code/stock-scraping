@@ -24,9 +24,9 @@ from src.pipelines.utils import (
     add_date_args,
     add_market_arg,
     iter_month_starts,
-    iter_weekdays,
     resolve_date_mode,
     resolve_exchanges,
+    resolve_trading_dates,
 )
 from src.providers import TpexClient, TwseClient
 from src.storage import DatabaseConnector, DatabaseFactory, PostgreConfig
@@ -208,7 +208,7 @@ def sync_market_indices(
 
     # 1. 每日端點：TWSE MI_INDEX（收盤指數＋大盤統計）、TWSE MI_5MINS_INDEX（38 條類股 OHLC）、TPEx sectinx & highlight
     if run_indices or run_sector_ohlc or run_stats:
-        target_dates = iter_weekdays(resolved_start, resolved_end)
+        target_dates = resolve_trading_dates(db, resolved_start, resolved_end, log=log)
         existing_twse_idx = (
             _fetch_existing_dates(
                 db, kind="indices", start_date=resolved_start, end_date=resolved_end, exchange="TWSE"
