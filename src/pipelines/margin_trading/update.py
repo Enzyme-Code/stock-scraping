@@ -18,8 +18,8 @@ from src.pipelines.utils import (
     attach_symbol_id,
     fetch_existing_market_dates,
     fetch_symbol_id_map,
-    iter_weekdays,
     resolve_date_mode,
+    resolve_trading_dates,
 )
 from src.providers import TpexClient, TwseClient
 from src.storage import DatabaseConnector, DatabaseFactory, PostgreConfig
@@ -48,12 +48,12 @@ def sync_margin_trading(
         start_date=start_date,
         end_date=end_date,
     )
-    target_dates = iter_weekdays(resolved_start, resolved_end)
+    target_dates = resolve_trading_dates(db, resolved_start, resolved_end, log=log)
     if not target_dates:
         if log:
-            log.warning(
-                "指定日期區間內無平日交易日，略過",
-                stage="EXTRACT",
+            log.info(
+                "指定日期區間內無開盤交易日（休市／週末），略過",
+                stage="PRECHECK",
                 start_date=resolved_start,
                 end_date=resolved_end,
             )

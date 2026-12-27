@@ -26,6 +26,8 @@ stock-scraping/
     │   ├── institutional_investors/ # 三大法人買賣超同步 -> market.institutional_investors
     │   ├── margin_trading/  # 融資融券與借券同步 -> market.margin_trading
     │   ├── broker_trading/  # 主力分點進出排行同步 -> market.broker_trading
+    │   ├── market_indices/  # 市場指數與大盤統計同步 -> info.market_indices, market.index_prices, market.market_statistics
+    │   ├── trading_calendar/# 市場交易日曆同步 -> info.trading_calendar
     │   ├── financial_metrics/       # 季報財務指標同步 -> fundamental.financial_metrics
     │   └── exright_dividends/       # 除權息預告與結果同步 -> fundamental.exright_*
     ├── storage/             # 資料輸出與持久化層 (PostgreSQL Connector 等匯出邏輯)
@@ -139,6 +141,8 @@ stock-scraping/
 | `sql/006_create_broker_trading.sql` | `market` | `market.broker_trading` | `(symbol_id, date, side, broker_name)` | `YahooClient.get_broker_trading`（僅存原始買賣股數） |
 | `sql/007_create_financial_metrics.sql` | `fundamental` | `fundamental.financial_metrics` | `(symbol_id, date, metric)` | `MopsFinClient`（長表設計，存季報 EPS、累計 EPS、NAV 等指標） |
 | `sql/008_create_exright_dividends.sql` | `fundamental` | `fundamental.exright_announcements`、`fundamental.exright_results` | `(symbol_id, date, ex_type)` | `TwseClient` / `TpexClient.get_exright_announcements` & `get_stock_dividend` |
+| `sql/009_create_market_indices.sql` | `info` / `market` | `info.market_indices`、`market.index_prices`、`market.market_statistics` | `(id)` / `(index_id, date)` / `(exchange, date)` | TWSE `MI_INDEX` / `TAIEX/MI_5MINS_INDEX` / `TAIEX/MI_5MINS_HIST` + TPEx `sectinx` & `highlight`（市場指數主檔、指數日行情與大盤成交統計／漲跌家數） |
+| `sql/010_create_trading_calendar.sql` | `info` | `info.trading_calendar` | `(exchange, date)` | TWSE `holidaySchedule` + `MI_5MINS_HIST`（年度開休市日曆與 1999 年起歷史真實交易日含週六補班日，供排程啟動預判） |
 
 - **Schema 職責**：
   - `info`：證券主檔與公司基本資訊（相對靜態）。
@@ -186,6 +190,8 @@ stock-scraping/
 | `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf")`；僅支援當日排行，僅存原始買賣股數 |
 | `src/pipelines/financial_metrics/` | `fundamental.financial_metrics` | 固定僅同步 `type = 'stock'`；預設抓取全部 34 項 `VALID_COMPARE_ITEMS` 並自動依年度累計計算 `CUMULATIVE_EPS`（可用 `--no-cumulative-eps` 關閉） |
 | `src/pipelines/exright_dividends/` | `fundamental.exright_announcements`、`fundamental.exright_results` | 支援 `--target`（`all`/`announcements`/`results`）；區間模式（`--start-date`）預設僅回補 `exright_results` |
+| `src/pipelines/market_indices/` | `info.market_indices`、`market.index_prices`、`market.market_statistics` | 支援 `--target`（`all`/`indices`/`taiex`/`sector_ohlc`/`statistics`）與 `--skip-existing`；TWSE 整合 `MI_INDEX`（收盤指數＋大盤統計）、`MI_5MINS_INDEX`（38 條類股 OHLC，自 2004-10-15 起）與 `MI_5MINS_HIST`（1999～2004 加權 OHLC），TPEx 整合 `sectinx`（OHLC）與 `highlight`（元／股） |
+| `src/pipelines/trading_calendar/` | `info.trading_calendar` | 預設同步當年＋明年 TWSE 官方開休市行事曆（`--years`）；`--history`（可加 `--from-db`）以加權指數真實開盤日建置 1999 年起歷史交易日曆（含週六補班日）；所有每日盤後 Pipeline 透過 `resolve_trading_dates()` / `is_trading_day()` 啟動預判開休市 |
 
 - **統一入口模式**：不另拆 `history.py`，一律由 `update.py` 透過 `--date`（單日/單月）與 `--start-date` / `--end-date`（區間回補）切換執行模式。
 - **避免無效重寫**：寫入資料庫統一呼叫 `db.upsert_many()`（預設 `only_if_changed=True`，以 `IS DISTINCT FROM` 判斷欄位確有變動才實際 `UPDATE` 與觸發 `updated_at`）。

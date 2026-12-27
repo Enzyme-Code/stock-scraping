@@ -31,6 +31,30 @@ class Client(Base):
         """
         return self._get_daily_stock_prices(date=date)
 
+    def get_market_indices(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定交易日的櫃買指數暨產業分類指數開高低收行情 (indexInfo/sectinx，最早自 2007-01-02 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            清洗後的上櫃市場與類股指數日行情 list[dict]（含開高低收）。
+        """
+        return self._get_market_indices(date=date)
+
+    def get_market_statistics(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定交易日的上櫃市場當日彙總資訊與漲跌家數 (afterTrading/highlight，最早自 2007-04-23 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            清洗後的當日上櫃大盤統計與漲跌家數 list[dict]（金額與股數已統一為元與股）。
+        """
+        return self._get_market_statistics(date=date)
+
     def get_institutional_investors(self, date: str) -> List[Dict[str, Any]]:
         """
         取得指定日期的上櫃三大法人買賣超日報 (insti/dailyTrade)。

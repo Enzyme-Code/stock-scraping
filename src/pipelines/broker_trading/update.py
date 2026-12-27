@@ -17,7 +17,9 @@ from src.pipelines.utils import (
     add_symbol_args,
     add_types_arg,
     fetch_target_stocks,
+    is_trading_day,
     parse_csv_list,
+    today_taipei,
 )
 from src.providers import YahooClient
 from src.storage import DatabaseConnector, DatabaseFactory, PostgreConfig
@@ -36,10 +38,22 @@ def sync_broker_trading(
     only_tradable: bool = False,
     batch_size: int = 1000,
     dry_run: bool = False,
+    skip_calendar_check: bool = False,
     client: YahooClient | None = None,
     log: LogClient | None = None,
 ) -> int:
     """逐檔抓取當日主力分點買賣超排行並 upsert 至 market.broker_trading。"""
+    if not skip_calendar_check:
+        today = today_taipei()
+        if not is_trading_day(db, today, log=log):
+            if log:
+                log.info(
+                    "今日為休市日，略過主力分點進出同步",
+                    stage="PRECHECK",
+                    date=today,
+                )
+            return 0
+
     yahoo = client or YahooClient()
     type_filter = (
         None
@@ -111,6 +125,11 @@ def build_parser() -> argparse.ArgumentParser:
     add_market_arg(parser, choices=("all", "twse", "tpex"), default="all")
     add_types_arg(parser, default=DEFAULT_BROKER_TYPES)
     add_symbol_args(parser)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Skip info.trading_calendar holiday pre-check and force execution.",
+    )
     add_common_args(parser)
     return parser
 
@@ -133,6 +152,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     only_tradable=args.only_tradable,
                     batch_size=args.batch_size,
                     dry_run=args.dry_run,
+                    skip_calendar_check=args.force,
                     log=log,
                 )
         except Exception:

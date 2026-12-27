@@ -190,6 +190,208 @@ def test_twse_get_daily_stock_prices_parses_mi_index_signs_and_skips_untraded():
     assert data[2]["price_change"] == 0.0
 
 
+def test_twse_get_daily_market_summary_and_taiex_ohlc():
+    """驗證 TwseClient 的 MI_INDEX 指數／大盤統計解析與 TAIEX/MI_5MINS_HIST 加權指數 OHLC 解析。"""
+    sample_mi_index = {
+        "stat": "OK",
+        "date": "20261224",
+        "tables": [
+            {
+                "title": "115年12月24日 價格指數(臺灣證券交易所)",
+                "fields": ["指數", "收盤指數", "漲跌(+/-)", "漲跌點數", "漲跌百分比(%)", "特殊處理註記"],
+                "data": [
+                    ["發行量加權股價指數", "38,040.02", "<p style ='color:red'>+</p>", "768.89", "2.06", ""]
+                ],
+            },
+            {
+                "title": "報酬指數(跨市場)",
+                "fields": ["報酬指數", "收盤指數", "漲跌(+/-)", "漲跌點數", "漲跌百分比(%)", "特殊處理註記"],
+                "data": [
+                    ["臺灣生技報酬指數", "4,861.35", "<p style ='color:green'>-</p>", "20.00", "-0.41", ""]
+                ],
+            },
+            {
+                "title": "115年12月24日 大盤統計資訊",
+                "fields": ["成交統計", "成交金額(元)", "成交股數(股)", "成交筆數"],
+                "data": [
+                    ["1.一般股票", "543,784,363,980", "3,480,357,971", "2,301,708"],
+                    ["證券合計(1+6+14+15)", "545,221,015,729", "3,491,141,835", "2,308,921"],
+                    ["總計(1~15)", "588,294,518,817", "7,991,929,712", "2,868,682"],
+                ],
+            },
+            {
+                "title": "漲跌證券數合計",
+                "fields": ["類型", "整體市場", "股票"],
+                "data": [
+                    ["上漲(漲停)", "5,024(48)", "651(18)"],
+                    ["下跌(跌停)", "4,695(139)", "321(1)"],
+                    ["持平", "798", "105"],
+                    ["未成交", "29,203", "7"],
+                    ["無比價", "2,935", "7"],
+                ],
+            },
+        ],
+    }
+    sample_taiex_hist = {
+        "stat": "OK",
+        "data": [
+            ["115/12/24", "37,500.00", "38,100.00", "37,450.00", "38,040.02"]
+        ],
+    }
+    mock_session = MagicMock()
+    resp_mi = MagicMock()
+    resp_mi.json.return_value = sample_mi_index
+    resp_taiex = MagicMock()
+    resp_taiex.json.return_value = sample_taiex_hist
+    mock_session.request.side_effect = [resp_mi, resp_taiex]
+
+    client = TwseClient(session=mock_session, sleep_range=(0.0, 0.0))
+    summary = client.get_daily_market_summary(date="2026-12-24")
+
+    assert len(summary["indices"]) == 2
+    assert summary["indices"][0] == {
+        "exchange": "TWSE",
+        "index_type": "price",
+        "category": "TWSE",
+        "name": "發行量加權股價指數",
+        "date": "2026-12-24",
+        "open": None,
+        "high": None,
+        "low": None,
+        "close": 38040.02,
+        "change": 768.89,
+        "change_pct": 2.06,
+    }
+    assert summary["indices"][1]["index_type"] == "return"
+    assert summary["indices"][1]["category"] == "CROSS_MARKET"
+    assert summary["indices"][1]["change"] == -20.0
+
+    assert len(summary["statistics"]) == 1
+    stat = summary["statistics"][0]
+    assert stat["exchange"] == "TWSE"
+    assert stat["total_value"] == 588294518817
+    assert stat["stock_value"] == 545221015729
+    assert stat["up_count"] == 651
+    assert stat["limit_up_count"] == 18
+    assert stat["down_count"] == 321
+    assert stat["limit_down_count"] == 1
+    assert stat["market_up_count"] == 5024
+    assert stat["market_limit_up_count"] == 48
+    assert stat["no_comparison_count"] == 7
+
+    taiex_rows = client.get_taiex_ohlc(date="2026-12-24")
+    assert taiex_rows == [
+        {
+            "exchange": "TWSE",
+            "index_type": "price",
+            "category": "TWSE",
+            "name": "發行量加權股價指數",
+            "date": "2026-12-24",
+            "open": 37500.0,
+            "high": 38100.0,
+            "low": 37450.0,
+            "close": 38040.02,
+            "change": None,
+            "change_pct": None,
+        }
+    ]
+
+
+def test_twse_get_sector_indices_ohlc_skips_0900_and_normalizes_aliases():
+    """驗證 TwseClient.get_sector_indices_ohlc() 略過 09:00:00 前日基準列、聚合 OHLC 並正規化 4 個別名。"""
+    sample_5s = {
+        "stat": "OK",
+        "fields": [
+            "時間",
+            "發行量加權股價指數",
+            "未含金融保險股指數",
+            "電子類指數",
+        ],
+        "data": [
+            ["09:00:00", "37,271.13", "32,000.00", "1,500.00"],  # 前日收盤基準，應略過不納入 OHLC
+            ["09:00:05", "37,460.48", "32,100.00", "1,510.00"],
+            ["10:30:00", "38,215.63", "32,500.00", "1,550.00"],
+            ["11:15:00", "37,460.48", "32,050.00", "1,505.00"],
+            ["13:30:00", "38,040.02", "32,400.00", "1,540.00"],
+        ],
+    }
+    mock_session = MagicMock()
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = sample_5s
+    mock_session.request.return_value = mock_resp
+
+    client = TwseClient(session=mock_session, sleep_range=(0.0, 0.0))
+    rows = client.get_sector_indices_ohlc(date="2026-12-24")
+
+    assert len(rows) == 3
+    assert rows[0] == {
+        "exchange": "TWSE",
+        "index_type": "price",
+        "category": "TWSE",
+        "name": "發行量加權股價指數",
+        "date": "2026-12-24",
+        "open": 37460.48,
+        "high": 38215.63,
+        "low": 37460.48,
+        "close": 38040.02,
+        "change": 768.89,
+        "change_pct": 2.06,
+    }
+    assert rows[1]["name"] == "未含金融指數"
+    assert rows[2]["name"] == "電子工業類指數"
+    assert rows[2]["open"] == 1510.0
+    assert rows[2]["high"] == 1550.0
+    assert rows[2]["low"] == 1505.0
+    assert rows[2]["close"] == 1540.0
+
+
+def test_twse_get_holiday_schedule_distinguishes_open_notices_from_holidays():
+    """驗證 TwseClient.get_holiday_schedule() 正確區分休市日、僅交割日與開始／最後交易日。"""
+    sample_json = {
+        "stat": "ok",
+        "data": [
+            ["2026-01-01", "中華民國開國紀念日", "依規定放假1日。"],
+            ["2026-01-02", "國曆新年開始交易日", "國曆新年開始交易。"],
+            ["2026-02-11", "農曆春節前最後交易日", "農曆春節前最後交易。\r\n"],
+            ["2026-02-12", "市場無交易，僅辦理結算交割作業", ""],
+        ],
+    }
+    mock_session = MagicMock()
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = sample_json
+    mock_session.request.return_value = mock_resp
+
+    client = TwseClient(session=mock_session, sleep_range=(0.0, 0.0))
+    rows = client.get_holiday_schedule(year=2026)
+
+    assert rows == [
+        {
+            "date": "2026-01-01",
+            "name": "中華民國開國紀念日",
+            "description": "依規定放假1日。",
+            "is_trading_day": False,
+        },
+        {
+            "date": "2026-01-02",
+            "name": "國曆新年開始交易日",
+            "description": "國曆新年開始交易。",
+            "is_trading_day": True,
+        },
+        {
+            "date": "2026-02-11",
+            "name": "農曆春節前最後交易日",
+            "description": "農曆春節前最後交易。",
+            "is_trading_day": True,
+        },
+        {
+            "date": "2026-02-12",
+            "name": "市場無交易，僅辦理結算交割作業",
+            "description": None,
+            "is_trading_day": False,
+        },
+    ]
+
+
 def test_twse_get_institutional_investors_returns_cleaned_list_of_dicts():
     """驗證 TwseClient.get_institutional_investors() 正確回傳三大法人明細 list[dict] (排除小計/合計)。"""
     sample_json = {
@@ -517,11 +719,21 @@ def test_twse_client_error_handler_invalid_params_and_retries():
     with pytest.raises(ValueError):
         client.get_daily_stock_prices(date="2004/02/11")
     with pytest.raises(ValueError):
+        client.get_market_indices(date="2026/12/24")
+    with pytest.raises(ValueError):
+        client.get_taiex_ohlc(date="20261201")
+    with pytest.raises(ValueError):
+        client.get_sector_indices_ohlc(date="2026/12/24")
+    with pytest.raises(ValueError):
+        client.get_market_statistics(date="2026/12/24")
+    with pytest.raises(ValueError):
         client.get_institutional_investors(date="2026/11/06")
     with pytest.raises(ValueError):
         client.get_margin_trading(date="2026/11/13")
     with pytest.raises(ValueError):
         client.get_stock_dividend(start_date="2026-07-10", end_date="2026-07-01")
+    with pytest.raises(ValueError):
+        client.get_holiday_schedule(year=1800)
 
     # 3. 連線錯誤應重試 max_retries (3) 次後拋出例外
     with pytest.raises(RuntimeError, match="Connection timeout"):

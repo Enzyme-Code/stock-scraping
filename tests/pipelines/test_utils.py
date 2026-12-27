@@ -2,12 +2,14 @@ import pytest
 
 from src.pipelines.utils import (
     attach_symbol_id,
+    is_trading_day,
     iter_month_starts,
     iter_weekdays,
     normalize_exchange,
     parse_csv_list,
     resolve_date_mode,
     resolve_exchanges,
+    resolve_trading_dates,
     to_simplified,
     to_traditional,
 )
@@ -84,3 +86,35 @@ def test_resolve_exchanges_and_normalize_exchange():
     assert normalize_exchange("nasdaq") == "NASDAQ"
     with pytest.raises(ValueError, match="Invalid market"):
         resolve_exchanges("crypto")
+
+
+def test_resolve_trading_dates_respects_calendar_and_includes_saturday_makeup():
+    class _CalDB:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def execute(self, query, params=None):
+            return self.rows
+
+    # 2018-12-21 (Fri, open), 2018-12-22 (Sat, makeup open), 2018-12-23 (Sun, closed), 2018-12-24 (Mon, holiday closed)
+    db = _CalDB(
+        [
+            {"date": "2018-12-21", "is_trading_day": True},
+            {"date": "2018-12-22", "is_trading_day": True},
+            {"date": "2018-12-23", "is_trading_day": False},
+            {"date": "2018-12-24", "is_trading_day": False},
+        ]
+    )
+    assert resolve_trading_dates(db, "2018-12-21", "2018-12-24") == [
+        "2018-12-21",
+        "2018-12-22",
+    ]
+    assert is_trading_day(db, "2018-12-22") is True
+    assert is_trading_day(db, "2018-12-24") is False
+
+    # 日曆表為空時自動退回 iter_weekdays()
+    empty_db = _CalDB([])
+    assert resolve_trading_dates(empty_db, "2018-12-21", "2018-12-24") == [
+        "2018-12-21",
+        "2018-12-24",
+    ]

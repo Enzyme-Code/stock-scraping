@@ -52,6 +52,67 @@ class Client(Base):
         """
         return self._get_daily_stock_prices(date=date)
 
+    def get_market_indices(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定交易日的上市全市場價格指數與報酬指數收盤行情 (MI_INDEX，指數資料自 2009-01-05 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            清洗後的上市市場指數日行情 list[dict]。
+        """
+        return self._get_market_indices(date=date)
+
+    def get_taiex_ohlc(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定日期所屬月份的發行量加權股價指數開高低收歷史資料 (TAIEX/MI_5MINS_HIST，最早自 1999-01-05 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-01')。
+
+        Returns:
+            清洗後的當月加權指數開高低收 list[dict]。
+        """
+        return self._get_taiex_ohlc(date=date)
+
+    def get_sector_indices_ohlc(self, date: str) -> List[Dict[str, Any]]:
+        """
+        從每 5 秒指數統計 (TAIEX/MI_5MINS_INDEX，最早自 2004-10-15 起) 聚合指定交易日
+        全部 38 條上市指數（加權與各產業類股）的開高低收行情。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            清洗後的當日上市類股指數開高低收 list[dict]。
+        """
+        return self._get_sector_indices_ohlc(date=date)
+
+    def get_market_statistics(self, date: str) -> List[Dict[str, Any]]:
+        """
+        取得指定交易日的上市大盤成交統計與漲跌證券數合計 (MI_INDEX，統計自 2004-02-11 起)。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            清洗後的當日上市大盤統計 list[dict]（休市日為空清單）。
+        """
+        return self._get_market_statistics(date=date)
+
+    def get_daily_market_summary(self, date: str) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        單次請求 MI_INDEX 同時取得當日所有上市指數收盤行情 ('indices') 與大盤成交統計／漲跌家數 ('statistics')。
+
+        Args:
+            date: 查詢日期字串，強制使用 ISO 格式 'YYYY-MM-DD' (例如 '2026-12-24')。
+
+        Returns:
+            包含 'indices' 與 'statistics' 兩組 list[dict] 的字典。
+        """
+        return self._get_daily_market_summary(date=date)
+
     def get_institutional_investors(self, date: str) -> List[Dict[str, Any]]:
         """
         取得指定日期的上市三大法人買賣超日報 (T86)。
@@ -99,3 +160,15 @@ class Client(Base):
             清洗後的上市除權除息計算結果明細 list[dict]。
         """
         return self._get_stock_dividend(start_date=start_date, end_date=end_date)
+
+    def get_holiday_schedule(self, year: int) -> List[Dict[str, Any]]:
+        """
+        取得指定西元年度的臺灣證券交易所官方市場開休市日期表 (holidaySchedule)。
+
+        Args:
+            year: 西元年份整數，例如 2026。
+
+        Returns:
+            清洗後的開休市日期明細 list[dict]（含 is_trading_day 區分休市日與開始／最後交易日）。
+        """
+        return self._get_holiday_schedule(year=year)
