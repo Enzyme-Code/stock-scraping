@@ -39,6 +39,20 @@ class DatabaseConnector(ABC):
         """批次執行同一個 SQL 語句，回傳處理筆數。"""
 
     @abstractmethod
+    def update_many(
+        self,
+        table: str,
+        records: Sequence[Mapping[str, Any]],
+        match_columns: Sequence[str],
+        update_columns: Optional[Sequence[str]] = None,
+        schema: Optional[str] = None,
+        batch_size: Optional[int] = None,
+        only_if_changed: bool = True,
+        merge_jsonb_columns: Sequence[str] = (),
+    ) -> int:
+        """批次更新既有資料，預設跳過內容相同的資料，回傳實際更新的總筆數。"""
+
+    @abstractmethod
     def upsert_many(
         self,
         table: str,

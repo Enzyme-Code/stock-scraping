@@ -114,6 +114,140 @@ class PostgreSQLConnector(DatabaseConnector):
                 cur.executemany(query, params_seq)
                 return len(params_seq)
 
+    def _validate_batch_records(
+        self,
+        table: str,
+        records: Sequence[Mapping[str, Any]],
+        key_columns: Sequence[str],
+        key_param_name: str,
+        update_columns: Optional[Sequence[str]],
+        schema: Optional[str],
+        batch_size: Optional[int],
+        merge_jsonb_columns: Sequence[str],
+    ) -> tuple[sql.Identifier, list[str], list[str], set[str]]:
+        if not key_columns:
+            raise ValueError(f"{key_param_name} must not be empty")
+
+        if batch_size is not None and batch_size <= 0:
+            raise ValueError(f"batch_size must be > 0, got {batch_size}")
+
+        table_ident = self._build_table_identifier(table, schema)
+        columns = list(records[0].keys())
+        if not columns:
+            raise ValueError("records must contain at least one column")
+
+        column_set = set(columns)
+        for idx, record in enumerate(records):
+            if set(record.keys()) != column_set:
+                raise ValueError(
+                    f"Record at index {idx} has inconsistent columns with the first record"
+                )
+
+        missing_keys = [c for c in key_columns if c not in column_set]
+        if missing_keys:
+            raise ValueError(
+                f"{key_param_name} contains unknown columns: {missing_keys}"
+            )
+
+        if update_columns is None:
+            key_set = set(key_columns)
+            target_update_columns = [c for c in columns if c not in key_set]
+        else:
+            missing_updates = [c for c in update_columns if c not in column_set]
+            if missing_updates:
+                raise ValueError(
+                    f"update_columns contains unknown columns: {missing_updates}"
+                )
+            target_update_columns = list(update_columns)
+
+        merge_columns = set(merge_jsonb_columns)
+        if not merge_columns.issubset(target_update_columns):
+            raise ValueError("merge_jsonb_columns must be a subset of update_columns")
+
+        return table_ident, columns, target_update_columns, merge_columns
+
+    def update_many(
+        self,
+        table: str,
+        records: Sequence[Mapping[str, Any]],
+        match_columns: Sequence[str],
+        update_columns: Optional[Sequence[str]] = None,
+        schema: Optional[str] = None,
+        batch_size: Optional[int] = None,
+        only_if_changed: bool = True,
+        merge_jsonb_columns: Sequence[str] = (),
+    ) -> int:
+        """批次更新既有資料，不觸發 IDENTITY/Sequence 取號。
+
+        - 若 `update_columns` 為 `None`，自動更新所有非比對欄位。
+        - 若 `only_if_changed` 為 `True`（預設），`WHERE` 會加上 `IS DISTINCT FROM` 條件，
+          僅在至少一個目標欄位有實際變動時才寫入並觸發 `updated_at` 更新。
+        - `merge_jsonb_columns` 指定的 JSONB 物件會保留未傳入的頂層鍵，並以合併結果判斷異動。
+        """
+        if not records:
+            return 0
+
+        table_ident, _, target_update_columns, merge_columns = (
+            self._validate_batch_records(
+                table=table,
+                records=records,
+                key_columns=match_columns,
+                key_param_name="match_columns",
+                update_columns=update_columns,
+                schema=schema,
+                batch_size=batch_size,
+                merge_jsonb_columns=merge_jsonb_columns,
+            )
+        )
+        if not target_update_columns:
+            raise ValueError("update_columns must not be empty")
+
+        assignments = []
+        diff_conditions = []
+        for col in target_update_columns:
+            ident = sql.Identifier(col)
+            existing = sql.SQL("{}.{}").format(table_ident, ident)
+            value: sql.Composable = sql.Placeholder(col)
+            if col in merge_columns:
+                value = sql.SQL("(COALESCE({}, '{{}}'::jsonb) || {}::jsonb)").format(
+                    existing, value
+                )
+            assignments.append(sql.SQL("{} = {}").format(ident, value))
+            diff_conditions.append(
+                sql.SQL("{} IS DISTINCT FROM {}").format(existing, value)
+            )
+
+        match_conditions = [
+            sql.SQL("{}.{} = {}").format(
+                table_ident, sql.Identifier(col), sql.Placeholder(col)
+            )
+            for col in match_columns
+        ]
+        where_clause = sql.SQL(" AND ").join(match_conditions)
+        if only_if_changed:
+            diff_clause = (
+                diff_conditions[0]
+                if len(diff_conditions) == 1
+                else sql.SQL("({})").format(sql.SQL(" OR ").join(diff_conditions))
+            )
+            where_clause = sql.SQL("{} AND {}").format(where_clause, diff_clause)
+
+        query = sql.SQL("UPDATE {table} SET {assignments} WHERE {where}").format(
+            table=table_ident,
+            assignments=sql.SQL(", ").join(assignments),
+            where=where_clause,
+        )
+
+        written = 0
+        size = batch_size or len(records)
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(records), size):
+                    cur.executemany(query, records[start : start + size])
+                    written += cur.rowcount
+
+        return written
+
     def upsert_many(
         self,
         table: str,
@@ -137,44 +271,18 @@ class PostgreSQLConnector(DatabaseConnector):
         if not records:
             return 0
 
-        if not conflict_columns:
-            raise ValueError("conflict_columns must not be empty")
-
-        if batch_size is not None and batch_size <= 0:
-            raise ValueError(f"batch_size must be > 0, got {batch_size}")
-
-        table_ident = self._build_table_identifier(table, schema)
-        columns = list(records[0].keys())
-        if not columns:
-            raise ValueError("records must contain at least one column")
-
-        column_set = set(columns)
-        for idx, record in enumerate(records):
-            if set(record.keys()) != column_set:
-                raise ValueError(
-                    f"Record at index {idx} has inconsistent columns with the first record"
-                )
-
-        missing_conflicts = [c for c in conflict_columns if c not in column_set]
-        if missing_conflicts:
-            raise ValueError(
-                f"conflict_columns contains unknown columns: {missing_conflicts}"
+        table_ident, columns, target_update_columns, merge_columns = (
+            self._validate_batch_records(
+                table=table,
+                records=records,
+                key_columns=conflict_columns,
+                key_param_name="conflict_columns",
+                update_columns=update_columns,
+                schema=schema,
+                batch_size=batch_size,
+                merge_jsonb_columns=merge_jsonb_columns,
             )
-
-        if update_columns is None:
-            conflict_set = set(conflict_columns)
-            target_update_columns = [c for c in columns if c not in conflict_set]
-        else:
-            missing_updates = [c for c in update_columns if c not in column_set]
-            if missing_updates:
-                raise ValueError(
-                    f"update_columns contains unknown columns: {missing_updates}"
-                )
-            target_update_columns = list(update_columns)
-
-        merge_columns = set(merge_jsonb_columns)
-        if not merge_columns.issubset(target_update_columns):
-            raise ValueError("merge_jsonb_columns must be a subset of update_columns")
+        )
 
         if target_update_columns:
             assignments = []
