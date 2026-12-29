@@ -231,6 +231,129 @@ def test_executemany_empty_skips_db_call():
     assert pool.conn_borrow_count == 0
 
 
+def test_update_many_builds_sql_with_is_distinct_from_and_runs_executemany():
+    pool, _, cursor = _make_mock_pool()
+    cursor.rowcount = 1
+    connector = PostgreSQLConnector(_make_config())
+    connector._pool = pool
+
+    records = [
+        {"symbol": "2330", "exchange": "TWSE", "industry": "半導體業"},
+        {"symbol": "2317", "exchange": "TWSE", "industry": "其他電子業"},
+    ]
+    count = connector.update_many(
+        table="stocks_list",
+        schema="info",
+        records=records,
+        match_columns=["symbol"],
+    )
+
+    assert count == 1
+    query, passed_records = cursor.executemany.call_args[0]
+    rendered = query.as_string(None)
+    assert rendered == (
+        'UPDATE "info"."stocks_list" '
+        'SET "exchange" = %(exchange)s, "industry" = %(industry)s '
+        'WHERE "info"."stocks_list"."symbol" = %(symbol)s '
+        'AND ("info"."stocks_list"."exchange" IS DISTINCT FROM %(exchange)s '
+        'OR "info"."stocks_list"."industry" IS DISTINCT FROM %(industry)s)'
+    )
+    assert passed_records == records
+
+
+def test_update_many_single_column_and_disable_only_if_changed():
+    pool, _, cursor = _make_mock_pool()
+    cursor.rowcount = 1
+    connector = PostgreSQLConnector(_make_config())
+    connector._pool = pool
+
+    records = [{"symbol": "2330", "industry": "半導體業"}]
+    connector.update_many(
+        table="stocks_list",
+        schema="info",
+        records=records,
+        match_columns=["symbol"],
+    )
+    rendered_single = cursor.executemany.call_args[0][0].as_string(None)
+    assert rendered_single == (
+        'UPDATE "info"."stocks_list" SET "industry" = %(industry)s '
+        'WHERE "info"."stocks_list"."symbol" = %(symbol)s '
+        'AND "info"."stocks_list"."industry" IS DISTINCT FROM %(industry)s'
+    )
+
+    connector.update_many(
+        table="stocks_list",
+        schema="info",
+        records=records,
+        match_columns=["symbol"],
+        only_if_changed=False,
+    )
+    rendered_unconditional = cursor.executemany.call_args[0][0].as_string(None)
+    assert rendered_unconditional == (
+        'UPDATE "info"."stocks_list" SET "industry" = %(industry)s '
+        'WHERE "info"."stocks_list"."symbol" = %(symbol)s'
+    )
+
+
+def test_update_many_compares_merged_jsonb_before_updating():
+    pool, _, cursor = _make_mock_pool()
+    connector = PostgreSQLConnector(_make_config())
+    connector._pool = pool
+    cursor.rowcount = 0
+
+    records = [{"symbol": "2330", "display_name": {"zh-CN": "台积电"}}]
+    assert (
+        connector.update_many(
+            "info.stocks_list",
+            records,
+            ["symbol"],
+            merge_jsonb_columns=["display_name"],
+        )
+        == 0
+    )
+    query = cursor.executemany.call_args[0][0].as_string(None)
+    current = '"info"."stocks_list"."display_name"'
+    merged = f"""(COALESCE({current}, '{{}}'::jsonb) || %(display_name)s::jsonb)"""
+    assert query == (
+        f'UPDATE "info"."stocks_list" SET "display_name" = {merged} '
+        f'WHERE "info"."stocks_list"."symbol" = %(symbol)s '
+        f"AND {current} IS DISTINCT FROM {merged}"
+    )
+
+
+def test_update_many_supports_batch_size_and_validation_errors():
+    pool, _, cursor = _make_mock_pool()
+    affected = iter([2, 0, 1])
+    cursor.executemany.side_effect = lambda *_: setattr(cursor, "rowcount", next(affected))
+    connector = PostgreSQLConnector(_make_config())
+    connector._pool = pool
+
+    records = [{"symbol": str(i), "name": f"S{i}"} for i in range(5)]
+    count = connector.update_many(
+        table="stocks",
+        records=records,
+        match_columns=["symbol"],
+        batch_size=2,
+    )
+    assert count == 3
+    assert cursor.executemany.call_count == 3
+
+    assert connector.update_many("stocks", [], ["symbol"]) == 0
+
+    sample = [{"symbol": "2330", "name": "TSMC"}]
+    with pytest.raises(ValueError, match="match_columns must not be empty"):
+        connector.update_many("stocks", sample, [])
+
+    with pytest.raises(ValueError, match="update_columns must not be empty"):
+        connector.update_many("stocks", sample, ["symbol"], update_columns=[])
+
+    with pytest.raises(ValueError, match="match_columns contains unknown columns"):
+        connector.update_many("stocks", sample, ["missing_col"])
+
+    with pytest.raises(ValueError, match="merge_jsonb_columns"):
+        connector.update_many("stocks", sample, ["symbol"], merge_jsonb_columns=["symbol"])
+
+
 def test_upsert_many_builds_do_update_sql_and_runs_executemany():
     pool, _, cursor = _make_mock_pool()
     cursor.rowcount = 2
