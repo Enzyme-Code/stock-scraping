@@ -111,18 +111,46 @@ def sync_stock_list(
         return len(records)
 
     with db.transaction():
-        written = db.upsert_many(
-            table="stocks_list",
-            schema="info",
-            records=records,
-            conflict_columns=["symbol"],
-            update_columns=STOCK_LIST_UPDATE_COLUMNS,
-            merge_jsonb_columns=("display_name",),
-            batch_size=batch_size,
-        )
+        existing_rows = db.execute("SELECT symbol FROM info.stocks_list")
+        existing_symbols = {str(row["symbol"]) for row in existing_rows}
+
+        existing_records = [r for r in records if r["symbol"] in existing_symbols]
+        new_records = [r for r in records if r["symbol"] not in existing_symbols]
+
+        updated = 0
+        inserted = 0
+        if existing_records:
+            # 既有標的改走 UPDATE，避免 INSERT ... ON CONFLICT 在衝突時空耗 IDENTITY 序號
+            updated = db.update_many(
+                table="stocks_list",
+                schema="info",
+                records=existing_records,
+                match_columns=["symbol"],
+                update_columns=STOCK_LIST_UPDATE_COLUMNS,
+                merge_jsonb_columns=("display_name",),
+                batch_size=batch_size,
+            )
+        if new_records:
+            inserted = db.upsert_many(
+                table="stocks_list",
+                schema="info",
+                records=new_records,
+                conflict_columns=["symbol"],
+                update_columns=STOCK_LIST_UPDATE_COLUMNS,
+                merge_jsonb_columns=("display_name",),
+                batch_size=batch_size,
+            )
+        written = updated + inserted
 
     if log:
-        log.info("證券清單寫入完成", stage="LOAD", table="info.stocks_list", rows=written)
+        log.info(
+            "證券清單寫入完成",
+            stage="LOAD",
+            table="info.stocks_list",
+            rows=written,
+            updated=updated,
+            inserted=inserted,
+        )
 
     return written
 
