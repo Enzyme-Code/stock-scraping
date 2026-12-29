@@ -22,14 +22,19 @@ class _FakeDB:
     """輕量級 Fake DatabaseConnector，記錄 upsert_many 呼叫與回傳預設查詢結果。"""
 
     def __init__(self, stocks: list[dict[str, Any]] | None = None) -> None:
-        self.stocks = stocks or [
-            {"id": 1, "symbol": "2330", "exchange": "TWSE", "type": "stock", "priority": 0},
-            {"id": 2, "symbol": "6118", "exchange": "TPEX", "type": "stock", "priority": 0},
-        ]
+        self.stocks = (
+            list(stocks)
+            if stocks is not None
+            else [
+                {"id": 1, "symbol": "2330", "exchange": "TWSE", "type": "stock", "priority": 0},
+                {"id": 2, "symbol": "6118", "exchange": "TPEX", "type": "stock", "priority": 0},
+            ]
+        )
         self.existing_profile_ids: set[int] = set()
         self.existing_dates: set[str] = set()
         self.market_indices: list[dict[str, Any]] = []
         self.calendar_rows: list[dict[str, Any]] = []
+        self.updates: list[dict[str, Any]] = []
         self.upserts: list[dict[str, Any]] = []
 
     @contextmanager
@@ -62,6 +67,28 @@ class _FakeDB:
         if "SELECT DISTINCT" in sql_str or "SELECT date FROM market.stock_prices" in sql_str:
             return [{"date": d} for d in sorted(self.existing_dates)]
         return []
+
+    def update_many(
+        self,
+        table: str,
+        records: list[dict[str, Any]],
+        match_columns: list[str],
+        update_columns: Any = None,
+        schema: str | None = None,
+        batch_size: int | None = None,
+        merge_jsonb_columns: tuple[str, ...] = (),
+    ) -> int:
+        self.updates.append(
+            {
+                "schema": schema,
+                "table": table,
+                "records": list(records),
+                "merge_jsonb_columns": merge_jsonb_columns,
+                "match_columns": list(match_columns),
+                "update_columns": list(update_columns) if update_columns is not None else None,
+            }
+        )
+        return len(records)
 
     def upsert_many(
         self,
@@ -151,6 +178,8 @@ def test_sync_stock_list_filters_default_types_and_preserves_priority():
 
     written = sync_stock_list(db, client=twse, mops_client=mops)
     assert written == 2
+    # 2330 已存在 -> 走 update_many（不消耗 IDENTITY 序號）；0050 為新標的 -> 走 upsert_many
+    assert len(db.updates) == 1
     assert len(db.upserts) == 1
     # 確認 market='all' 只抓 twse/tpex/esb，不抓 pub
     assert [c.kwargs["market"] for c in mops.get_list.call_args_list] == [
@@ -158,23 +187,53 @@ def test_sync_stock_list_filters_default_types_and_preserves_priority():
         "tpex",
         "esb",
     ]
-    call = db.upserts[0]
-    assert (call["schema"], call["table"]) == ("info", "stocks_list")
-    assert call["conflict_columns"] == ["symbol"]
-    assert "exchange" in call["update_columns"]
-    assert "priority" not in call["update_columns"]
-    assert "is_tradable" not in call["update_columns"]
-    assert call["records"][0]["priority"] == 0
-    assert call["records"][0]["exchange"] == "TWSE"
-    assert isinstance(call["records"][0]["display_name"], Jsonb)
-    assert call["merge_jsonb_columns"] == ("display_name",)
-    assert call["records"][0]["display_name"].obj == {
+    update_call = db.updates[0]
+    assert (update_call["schema"], update_call["table"]) == ("info", "stocks_list")
+    assert update_call["match_columns"] == ["symbol"]
+    assert "exchange" in update_call["update_columns"]
+    assert "priority" not in update_call["update_columns"]
+    assert "is_tradable" not in update_call["update_columns"]
+    assert update_call["merge_jsonb_columns"] == ("display_name",)
+    assert update_call["records"][0]["symbol"] == "2330"
+    assert update_call["records"][0]["priority"] == 0
+    assert update_call["records"][0]["exchange"] == "TWSE"
+    assert isinstance(update_call["records"][0]["display_name"], Jsonb)
+    assert update_call["records"][0]["display_name"].obj == {
         "zh-TW": "台積電",
         "zh-CN": "台积电",
         "en": "TSMC",
     }
+
+    upsert_call = db.upserts[0]
+    assert (upsert_call["schema"], upsert_call["table"]) == ("info", "stocks_list")
+    assert upsert_call["conflict_columns"] == ["symbol"]
+    assert "priority" not in upsert_call["update_columns"]
+    assert "is_tradable" not in upsert_call["update_columns"]
+    assert upsert_call["merge_jsonb_columns"] == ("display_name",)
+    assert upsert_call["records"][0]["symbol"] == "0050"
     # ETF 不在 MOPS 列表中，不填入空的 en（搭配 merge_jsonb_columns 保留其他來源英文）
-    assert call["records"][1]["display_name"].obj == {"zh-TW": "元大台灣50", "zh-CN": "元大台湾50"}
+    assert upsert_call["records"][0]["display_name"].obj == {"zh-TW": "元大台灣50", "zh-CN": "元大台湾50"}
+
+
+def test_stock_list_only_inserts_new_symbols_to_avoid_id_gaps():
+    # 全部已存在：只執行 update_many，不呼叫 upsert_many
+    db_existing = _FakeDB()
+    twse = MagicMock()
+    twse.get_list.return_value = [
+        {"symbol": "2330", "name": "台積電", "type": "stock", "market": "上市"},
+        {"symbol": "6118", "name": "建達", "type": "stock", "market": "上櫃"},
+    ]
+    assert sync_stock_list(db_existing, include_english=False, client=twse) == 2
+    assert len(db_existing.updates) == 1
+    assert len(db_existing.updates[0]["records"]) == 2
+    assert db_existing.upserts == []
+
+    # 空資料表初始化：只執行 upsert_many，不呼叫 update_many
+    db_empty = _FakeDB(stocks=[])
+    assert sync_stock_list(db_empty, include_english=False, client=twse) == 2
+    assert db_empty.updates == []
+    assert len(db_empty.upserts) == 1
+    assert len(db_empty.upserts[0]["records"]) == 2
 
 
 def test_stock_list_mops_failure_degrades_gracefully():
@@ -197,8 +256,8 @@ def test_stock_list_mops_failure_degrades_gracefully():
 
     written = sync_stock_list(db, market="twse", client=twse, mops_client=mops)
     assert written == 1
-    assert db.upserts[0]["records"][0]["exchange"] == "TWSE"
-    assert db.upserts[0]["records"][0]["display_name"].obj == {
+    assert db.updates[0]["records"][0]["exchange"] == "TWSE"
+    assert db.updates[0]["records"][0]["display_name"].obj == {
         "zh-TW": "台積電",
         "zh-CN": "台积电",
     }
@@ -209,7 +268,7 @@ def test_stock_list_missing_name_does_not_overwrite_translations():
     twse = MagicMock()
     twse.get_list.return_value = [{"symbol": "2330", "name": None, "type": "stock", "market": "上市"}]
     sync_stock_list(db, include_english=False, client=twse)
-    assert db.upserts[0]["records"][0]["display_name"].obj == {}
+    assert db.updates[0]["records"][0]["display_name"].obj == {}
 
 
 def test_sync_company_profiles_only_missing_and_exact_columns():
