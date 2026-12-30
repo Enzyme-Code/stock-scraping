@@ -141,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Only fetch companies that do not yet exist in info.company_profiles.",
     )
-    add_common_args(parser)
+    add_common_args(parser, default_batch_size=200)
     return parser
 
 

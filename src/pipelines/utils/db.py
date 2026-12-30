@@ -8,7 +8,7 @@ from typing import Any, Mapping, Sequence
 from src.storage import DatabaseConnector
 from src.utils.logging import LogClient
 
-from .dates import iter_weekdays
+from .dates import iter_weekdays, today_taipei
 
 MARKET_TO_EXCHANGE: dict[str, str] = {
     "twse": "TWSE",
@@ -261,6 +261,34 @@ def resolve_trading_dates(
         cur += timedelta(days=1)
 
     return trading_dates
+
+
+def log_missing_daily_data(
+    log: LogClient | None,
+    *,
+    dataset: str,
+    target_date: str,
+) -> None:
+    """記錄「交易日卻查無資料」的情境，並依日期區分嚴重程度。
+
+    - 目標日為今日（或未來）：多半是官方尚未公布（例如 13:35 就去抓盤後報表），
+      以 INFO 記錄並等待下一輪排程重試，不視為異常。
+    - 目標日為過去交易日：可能是颱風休市或資料源缺漏，以 WARNING 記錄供事後追查。
+    """
+    if log is None:
+        return
+    if target_date >= today_taipei():
+        log.info(
+            f"官方尚未公布當日{dataset}，待下一輪排程重試",
+            stage="EXTRACT",
+            date=target_date,
+        )
+        return
+    log.warning(
+        f"該交易日查無{dataset}（可能颱風休市或資料源缺漏），略過",
+        stage="EXTRACT",
+        date=target_date,
+    )
 
 
 def is_trading_day(

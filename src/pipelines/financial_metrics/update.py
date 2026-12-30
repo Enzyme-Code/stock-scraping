@@ -24,6 +24,7 @@ from src.storage import DatabaseConnector, DatabaseFactory, PostgreConfig
 from src.utils.logging import LogClient
 
 from ._utils import (
+    DEFAULT_CHUNK_SIZE,
     chunk_symbols,
     compute_cumulative_eps,
     resolve_metrics,
@@ -40,7 +41,7 @@ def sync_financial_metrics(
     include_cumulative_eps: bool = True,
     only_active: bool = False,
     only_tradable: bool = False,
-    chunk_size: int = 5,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
     batch_size: int = 1000,
     dry_run: bool = False,
     client: MopsFinClient | None = None,
@@ -163,8 +164,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--chunk-size",
         type=int,
-        default=5,
-        help="Number of symbols per mopsfin API request (default: 5).",
+        default=DEFAULT_CHUNK_SIZE,
+        help=f"Number of symbols per mopsfin API request (default: {DEFAULT_CHUNK_SIZE}).",
     )
     parser.add_argument(
         "--no-cumulative-eps",
