@@ -6,9 +6,15 @@ from psycopg.types.json import Jsonb
 
 from src.pipelines.broker_trading import sync_broker_trading
 from src.pipelines.company_profiles import sync_company_profiles
+from src.pipelines.company_profiles.update import build_parser as build_company_profiles_parser
 from src.pipelines.exright_dividends import sync_exright_dividends
 from src.pipelines.financial_metrics import sync_financial_metrics
-from src.pipelines.financial_metrics._utils import DEFAULT_METRICS, compute_cumulative_eps
+from src.pipelines.financial_metrics._utils import (
+    DEFAULT_CHUNK_SIZE,
+    DEFAULT_METRICS,
+    compute_cumulative_eps,
+)
+from src.pipelines.financial_metrics.update import build_parser as build_financial_metrics_parser
 from src.pipelines.institutional_investors import sync_institutional_investors
 from src.pipelines.margin_trading import sync_margin_trading
 from src.pipelines.market_indices import sync_market_indices
@@ -503,6 +509,9 @@ def test_sync_broker_trading_skips_non_trading_day(monkeypatch):
 def test_financial_metrics_defaults_all_34_and_computes_cumulative_eps():
     assert set(DEFAULT_METRICS) == VALID_COMPARE_ITEMS
     assert len(DEFAULT_METRICS) == 34
+    assert DEFAULT_CHUNK_SIZE == 100
+    assert build_financial_metrics_parser().parse_args([]).chunk_size == 100
+    assert build_company_profiles_parser().parse_args([]).batch_size == 200
 
     cum = compute_cumulative_eps(
         [
