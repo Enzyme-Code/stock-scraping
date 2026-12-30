@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from src.pipelines.utils import normalize_exchange, to_simplified
 
-DEFAULT_STOCK_LIST_TYPES: tuple[str, ...] = ("stock", "etf")
+DEFAULT_STOCK_LIST_TYPES: tuple[str, ...] = ("stock", "etf", "innovation_board")
 
 # ON CONFLICT 更新時刻意不包含 priority 與 is_tradable，避免覆蓋未來手動設定的值
 STOCK_LIST_UPDATE_COLUMNS: tuple[str, ...] = (

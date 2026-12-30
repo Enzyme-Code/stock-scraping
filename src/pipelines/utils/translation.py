@@ -1,13 +1,19 @@
 """使用 OpenCC 離線轉換臺灣繁體與簡體中文。"""
 
-from functools import cache
+from __future__ import annotations
 
-from opencc import OpenCC
+from functools import cache
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opencc import OpenCC
 
 
 @cache
 def _converter(config: str) -> OpenCC:
-    """首次使用時載入對應字典，供後續資料列共用。"""
+    """首次使用時才匯入 OpenCC 並載入對應字典（避免不需翻譯的 Pipeline 啟動時多餘載入）。"""
+    from opencc import OpenCC
+
     return OpenCC(config)
 
 

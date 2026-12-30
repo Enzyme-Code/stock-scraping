@@ -15,6 +15,7 @@ from src.pipelines.utils import (
     add_common_args,
     add_market_arg,
     add_symbol_args,
+    add_types_arg,
     attach_symbol_id,
     fetch_target_stocks,
     parse_csv_list,
@@ -24,6 +25,8 @@ from src.storage import DatabaseConnector, DatabaseFactory, PostgreConfig
 from src.utils.logging import LogClient
 
 from ._utils import (
+    DEFAULT_CHUNK_SIZE,
+    DEFAULT_FINANCIAL_TYPES,
     chunk_symbols,
     compute_cumulative_eps,
     resolve_metrics,
@@ -35,12 +38,13 @@ def sync_financial_metrics(
     db: DatabaseConnector,
     *,
     market: str = "all",
+    types: Sequence[str] | None = DEFAULT_FINANCIAL_TYPES,
     symbols: Sequence[str] | None = None,
     metrics: Sequence[str] | None = None,
     include_cumulative_eps: bool = True,
     only_active: bool = False,
     only_tradable: bool = False,
-    chunk_size: int = 5,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
     batch_size: int = 1000,
     dry_run: bool = False,
     client: MopsFinClient | None = None,
@@ -50,11 +54,16 @@ def sync_financial_metrics(
     target_metrics = resolve_metrics(metrics)
     mops_fin = client or MopsFinClient()
 
-    # 財報指標固定只針對一般股票 (stock)，排除 ETF / 權證等
+    # 財報指標預設涵蓋一般股票 (stock) 與創新板 (innovation_board)，排除 ETF / 權證等
+    type_filter = (
+        None
+        if not types or any(t.strip().lower() == "all" for t in types)
+        else list(types)
+    )
     targets = fetch_target_stocks(
         db,
         market=market,
-        types=("stock",),
+        types=type_filter,
         symbols=symbols,
         only_active=only_active,
         only_tradable=only_tradable,
@@ -153,6 +162,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     add_market_arg(parser, choices=("all", "twse", "tpex", "esb"), default="all")
+    add_types_arg(parser, default=DEFAULT_FINANCIAL_TYPES)
     add_symbol_args(parser)
     parser.add_argument(
         "--metrics",
@@ -163,8 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--chunk-size",
         type=int,
-        default=5,
-        help="Number of symbols per mopsfin API request (default: 5).",
+        default=DEFAULT_CHUNK_SIZE,
+        help=f"Number of symbols per mopsfin API request (default: {DEFAULT_CHUNK_SIZE}).",
     )
     parser.add_argument(
         "--no-cumulative-eps",
@@ -178,6 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     symbols = parse_csv_list(args.symbols)
+    types = parse_csv_list(args.types)
     metrics = parse_csv_list(args.metrics)
     config = PostgreConfig.from_env(env_file=args.env_file)
 
@@ -187,6 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sync_financial_metrics(
                     db,
                     market=args.market,
+                    types=types,
                     symbols=symbols,
                     metrics=metrics,
                     include_cumulative_eps=not args.no_cumulative_eps,

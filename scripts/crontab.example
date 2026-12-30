@@ -1,0 +1,65 @@
+# ==============================================================================
+# Stock Scraping 正式站 Linux Crontab 排程範本
+# ------------------------------------------------------------------------------
+# 使用方式：
+#   1. 先確認伺服器時區為 Asia/Taipei（`date` 應顯示 CST / +08）：
+#        sudo timedatectl set-timezone Asia/Taipei && sudo systemctl restart cron
+#   2. 將下方內容貼入 `crontab -e`（請依實際路徑調整 PROJECT_DIR 與 PYTHON）。
+#   3. 全部任務皆透過 `scripts.run_pipeline` 啟動，內建非阻塞檔案鎖（logs/.locks/），
+#      若上一輪排程尚未結束會自動略過，避免重複抓取或與手動回補衝突。
+#   4. 各 Pipeline 內建 `LogClient` 自動寫入 `logs/YYYY-MM-DD/<pipeline>.log` 與
+#      `errors.log`，因此 crontab 端統一 `>/dev/null 2>&1` 不重複輸出 shell log。
+#   5. 每日盤後 Pipeline 啟動前皆會預查 `info.trading_calendar`，遇平日國定假日
+#      自動 0 請求秒結束；同日官方尚未公布時僅記錄 INFO 不會誤報 WARNING。
+# ==============================================================================
+
+SHELL=/bin/bash
+CRON_TZ=Asia/Taipei
+MAILTO=""
+
+PROJECT_DIR=/home/conan/Documents/stock-scraping
+PYTHON=/home/conan/Documents/stock-scraping/.venv/bin/python
+
+# 1. 交易日曆（每月 1 號 07:30，同步當年＋明年 TWSE 官方開休市）
+30 7 1 * * cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline trading_calendar >/dev/null 2>&1
+
+# 2. 股票列表（週一～五 08:00、14:30；既有標的走 update_many 不跳號）
+0 8 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline stock_list >/dev/null 2>&1
+30 14 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline stock_list >/dev/null 2>&1
+
+# 3. 股價（週一～五 14:45 上市初版、16:15 雙市場含盤後定價/零股、20:00 含鉅額定版）
+#    註：TWSE MI_INDEX 最早約 14:30 出爐、TPEx dailyQuotes 約 15:40 出爐，13:30 尚無報表。
+45 14 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline stock_prices >/dev/null 2>&1
+15 16 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline stock_prices >/dev/null 2>&1
+0 20 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline stock_prices >/dev/null 2>&1
+
+# 4. 除權息預告與結果（週一～五 15:30，涵蓋當日除權息結果表與未來預告表）
+30 15 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline exright_dividends >/dev/null 2>&1
+
+# 5. 市場指數與大盤統計（週一～五 16:25、20:05；含 38 條上市類股 OHLC 與漲跌家數）
+25 16 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline market_indices >/dev/null 2>&1
+5 20 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline market_indices >/dev/null 2>&1
+
+# 6. 三大法人（週一～五 16:45 雙市場初版、20:15 防延遲/更正補跑）
+45 16 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline institutional_investors >/dev/null 2>&1
+15 20 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline institutional_investors >/dev/null 2>&1
+
+# 7. 主力分點進出（週一～五 18:00，約跑 2～2.5 小時，具檔案鎖保護不重疊）
+0 18 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline broker_trading >/dev/null 2>&1
+
+# 8. 融資融券與借券（週一～五 21:10 資券初版、23:00 補抓 TWSE 22:30 借券最終定版）
+10 21 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline margin_trading >/dev/null 2>&1
+0 23 * * 1-5 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline margin_trading >/dev/null 2>&1
+
+# 9. 公司基本資訊（每週日 03:00，每 200 筆批次落盤一次）
+0 3 * * 0 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline company_profiles >/dev/null 2>&1
+
+# 10. 季報財務指標（財報季 3/5/8/11 月每週日 06:00 ＋ 法定申報截止隔日 06:00）
+#     預設 --chunk-size 1000（全市場含創新板 34 項 + CUMULATIVE_EPS 約 15～25 分鐘完成）
+0 6 * 3,5,8,11 0 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline financial_metrics >/dev/null 2>&1
+0 6 1 4 * cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline financial_metrics >/dev/null 2>&1
+0 6 16 5 * cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline financial_metrics >/dev/null 2>&1
+0 6 15 8,11 * cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline financial_metrics >/dev/null 2>&1
+
+# 11. 過期日誌清理（每月 1 號 04:00，保留最近 30 天 logs/YYYY-MM-DD/）
+0 4 1 * * cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline --cleanup-logs --retain-days 30 >/dev/null 2>&1

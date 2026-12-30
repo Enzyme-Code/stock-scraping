@@ -23,7 +23,11 @@ def parse_csv_list(raw_values: Sequence[str] | None) -> list[str] | None:
     return items or None
 
 
-def add_common_args(parser: argparse.ArgumentParser) -> None:
+def add_common_args(
+    parser: argparse.ArgumentParser,
+    *,
+    default_batch_size: int = 1000,
+) -> None:
     """註冊所有 Pipeline 共用的執行參數。"""
     parser.add_argument(
         "--env-file",
@@ -39,8 +43,8 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=1000,
-        help="Batch size for database upsert_many (default: 1000).",
+        default=default_batch_size,
+        help=f"Batch size for database upsert_many (default: {default_batch_size}).",
     )
     parser.add_argument(
         "--dry-run",

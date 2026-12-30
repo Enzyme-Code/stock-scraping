@@ -9,11 +9,11 @@
 ```text
 stock-scraping/
 ├── sql/                     # PostgreSQL Schema 與建表 DDL (Single Source of Truth)
-├── scripts/                 # 資料庫初始化等維運腳本 (例如 init_db.py)
+├── scripts/                 # 資料庫初始化與排程維運腳本 (init_db.py, run_pipeline.py, crontab.example)
 ├── tests/                   # Pytest 自動化測試目錄
 │   ├── pipelines/           # Pipeline 與共用工具測試 (test_pipelines.py, test_utils.py)
 │   ├── providers/           # 各 Provider 對應的單元與整合測試 (test_<provider>.py)
-│   ├── scripts/             # 維運腳本測試 (test_init_db.py)
+│   ├── scripts/             # 維運與排程腳本測試 (test_init_db.py, test_run_pipeline.py)
 │   ├── storage/             # 資料庫連線器測試 (test_postgres.py)
 │   └── utils/               # 共用工具測試 (test_logging.py)
 └── src/
@@ -169,7 +169,7 @@ stock-scraping/
 
 ### 5.1 目錄與職責分離 (Three-File Pattern)
 每個 Pipeline 獨立一個目錄（`src/pipelines/<pipeline_name>/`），固定分為以下三個檔案：
-1. **`__init__.py`**：僅匯出核心公開函式（例如 `sync_stock_prices`）。`src/pipelines/__init__.py` 本身**保持精簡**，不預先匯入各子模組，避免執行單一 CLI 時多餘載入 `OpenCC` 或非必要 Provider。
+1. **`__init__.py`**：透過模組層級 `__getattr__` 延遲匯出核心公開函式（例如 `sync_stock_prices`），避免 `python -m src.pipelines.<name>.update` 觸發 `runpy` `RuntimeWarning`。`src/pipelines/__init__.py` 本身**保持精簡**，不預先匯入各子模組；`translation.py` 亦採延遲載入 `OpenCC`，避免非翻譯型 Pipeline 載入多餘依賴。
 2. **`_utils.py`**：存放僅專屬於該 Pipeline 的資料轉換函式、欄位常數與計算邏輯（如 `transform_*`、`compute_cumulative_eps`）。
 3. **`update.py`**：封裝核心 `sync_<name>(db, ...)` 函式與 CLI 入口（`build_parser()`、`main()`），支援 `python -m src.pipelines.<name>.update ...` 執行。
 - **跨 Pipeline 共用邏輯**統一集中於 `src/pipelines/utils/`：
@@ -182,20 +182,21 @@ stock-scraping/
 
 | Pipeline 目錄 | 對應資料表 | 預設篩選與業務慣例 |
 | --- | --- | --- |
-| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf")`；將 `market` 正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`）；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
-| `src/pipelines/company_profiles/` | `info.company_profiles` | 固定僅同步 `type = 'stock'`；支援 `--only-missing` 補抓缺漏公司 |
-| `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf")`、`--mode auto`（未指定 `--symbols` 採全市場日行情 `MI_INDEX` / `dailyQuotes`，指定 `--symbols` 採個股月行情 `STOCK_DAY` / `tradingStock`）；略過興櫃，僅保留 OHLCV + `value` |
+| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf", "innovation_board")`；將 `market` 正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`）；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
+| `src/pipelines/company_profiles/` | `info.company_profiles` | 預設 `types=("stock", "innovation_board")`（支援 `--types`）；CLI 預設每 `200` 筆批次落盤並支援 `--only-missing` 補抓缺漏公司 |
+| `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf", "innovation_board")`、`--mode auto`（未指定 `--symbols` 採全市場日行情 `MI_INDEX` / `dailyQuotes`，指定 `--symbols` 採個股月行情 `STOCK_DAY` / `tradingStock`）；略過興櫃，僅保留 OHLCV + `value` |
 | `src/pipelines/institutional_investors/` | `market.institutional_investors` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
 | `src/pipelines/margin_trading/` | `market.margin_trading` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
-| `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf")`；僅支援當日排行，僅存原始買賣股數 |
-| `src/pipelines/financial_metrics/` | `fundamental.financial_metrics` | 固定僅同步 `type = 'stock'`；預設抓取全部 34 項 `VALID_COMPARE_ITEMS` 並自動依年度累計計算 `CUMULATIVE_EPS`（可用 `--no-cumulative-eps` 關閉） |
+| `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf", "innovation_board")`；僅支援當日排行，僅存原始買賣股數 |
+| `src/pipelines/financial_metrics/` | `fundamental.financial_metrics` | 預設 `types=("stock", "innovation_board")`（支援 `--types`）與 `--chunk-size 1000` 抓取全部 34 項 `VALID_COMPARE_ITEMS`（全市場約 15～25 分鐘完成）並自動依年度累計計算 `CUMULATIVE_EPS`（可用 `--no-cumulative-eps` 關閉） |
 | `src/pipelines/exright_dividends/` | `fundamental.exright_announcements`、`fundamental.exright_results` | 支援 `--target`（`all`/`announcements`/`results`）；區間模式（`--start-date`）預設僅回補 `exright_results` |
 | `src/pipelines/market_indices/` | `info.market_indices`、`market.index_prices`、`market.market_statistics` | 支援 `--target`（`all`/`indices`/`taiex`/`sector_ohlc`/`statistics`）與 `--skip-existing`；TWSE 整合 `MI_INDEX`（收盤指數＋大盤統計）、`MI_5MINS_INDEX`（38 條類股 OHLC，自 2004-10-15 起）與 `MI_5MINS_HIST`（1999～2004 加權 OHLC），TPEx 整合 `sectinx`（OHLC）與 `highlight`（元／股） |
 | `src/pipelines/trading_calendar/` | `info.trading_calendar` | 預設同步當年＋明年 TWSE 官方開休市行事曆（`--years`）；`--history`（可加 `--from-db`）以加權指數真實開盤日建置 1999 年起歷史交易日曆（含週六補班日）；所有每日盤後 Pipeline 透過 `resolve_trading_dates()` / `is_trading_day()` 啟動預判開休市 |
 
 - **統一入口模式**：不另拆 `history.py`，一律由 `update.py` 透過 `--date`（單日/單月）與 `--start-date` / `--end-date`（區間回補）切換執行模式。
 - **避免無效重寫**：寫入資料庫統一呼叫 `db.upsert_many()`（預設 `only_if_changed=True`，以 `IS DISTINCT FROM` 判斷欄位確有變動才實際 `UPDATE` 與觸發 `updated_at`）。
-- **日誌整合**：每個 Pipeline 的 `main()` 皆透過 `with LogClient("<pipeline_name>") as log:` 寫入當日日誌與集中錯誤檔。
+- **排程防重疊與日誌維運**：正式站排程統一透過 `python -m scripts.run_pipeline <pipeline_name>` 啟動（附非阻塞檔案鎖 `logs/.locks/<name>.lock` 避免重疊執行，並支援 `--cleanup-logs --retain-days 30` 清理過期日誌）；完整範本見 `scripts/crontab.example`。
+- **日誌整合**：每個 Pipeline 的 `main()` 皆透過 `with LogClient("<pipeline_name>") as log:` 寫入當日日誌與集中錯誤檔；每日盤後 Pipeline 遇到當日官方尚未公布時改記 `INFO`，僅於歷史交易日缺漏時記 `WARNING`。
 
 ---
 
@@ -206,7 +207,7 @@ stock-scraping/
      - `tests/providers/test_<provider>.py`：各外部資料源 Provider 測試。
      - `tests/pipelines/`（`test_pipelines.py`、`test_utils.py`）：各 Pipeline 轉換、篩選、參數解析與 DB `upsert_many` 呼叫驗證（搭配 mock Client 與 Fake DB）。
      - `tests/storage/test_postgres.py`：`PostgreConfig`、`DatabaseFactory`、`PostgreSQLConnector`（含 `transaction`、`upsert_many` 的 `only_if_changed` / `merge_jsonb_columns`）。
-     - `tests/scripts/test_init_db.py`：`sql/` 建表檔結構檢查與 `init_db` 執行行為測試。
+     - `tests/scripts/`（`test_init_db.py`、`test_run_pipeline.py`）：`sql/` 建表檔結構檢查、`init_db` 與 `run_pipeline` 排程鎖／日誌清理測試。
      - `tests/utils/test_logging.py`：`LogClient` 格式、隔離與錯誤檔測試。
 2. **Provider 測試規範（僅測試 `Client` 對外公開方法）**
    - 因為 `Client` 直接繼承 `Base`，測試時只需呼叫 `<Provider>Client` 的公開方法即可（`base.py` 內部私有方法、`handler` 與 `providers/utils` 皆不需額外獨立測試）。

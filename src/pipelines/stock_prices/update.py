@@ -31,6 +31,7 @@ from src.pipelines.utils import (
     fetch_existing_market_dates,
     fetch_target_stocks,
     iter_month_starts,
+    log_missing_daily_data,
     parse_csv_list,
     resolve_date_mode,
     resolve_trading_dates,
@@ -162,12 +163,7 @@ def _sync_by_daily_market(
                     )
 
         if not day_raw:
-            if log:
-                log.warning(
-                    "該日期無日成交資訊（可能休市），略過",
-                    stage="EXTRACT",
-                    date=target_date,
-                )
+            log_missing_daily_data(log, dataset="日成交資訊", target_date=target_date)
             continue
 
         matched, _ = attach_symbol_id(

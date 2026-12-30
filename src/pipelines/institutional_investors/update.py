@@ -18,6 +18,7 @@ from src.pipelines.utils import (
     attach_symbol_id,
     fetch_existing_market_dates,
     fetch_symbol_id_map,
+    log_missing_daily_data,
     resolve_date_mode,
     resolve_trading_dates,
 )
@@ -102,8 +103,7 @@ def sync_institutional_investors(
                     )
 
         if not day_raw:
-            if log:
-                log.warning("該日期無三大法人資料（可能休市），略過", stage="EXTRACT", date=target_date)
+            log_missing_daily_data(log, dataset="三大法人資料", target_date=target_date)
             continue
 
         matched, _ = attach_symbol_id(day_raw, symbol_id_map, log=log, stage="TRANSFORM")

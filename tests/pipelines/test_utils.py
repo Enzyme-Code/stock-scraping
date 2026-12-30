@@ -1,3 +1,7 @@
+import subprocess
+import sys
+from unittest.mock import MagicMock
+
 import pytest
 
 from src.pipelines.utils import (
@@ -5,6 +9,7 @@ from src.pipelines.utils import (
     is_trading_day,
     iter_month_starts,
     iter_weekdays,
+    log_missing_daily_data,
     normalize_exchange,
     parse_csv_list,
     resolve_date_mode,
@@ -118,3 +123,35 @@ def test_resolve_trading_dates_respects_calendar_and_includes_saturday_makeup():
         "2018-12-21",
         "2018-12-24",
     ]
+
+
+def test_log_missing_daily_data_info_for_today_and_warning_for_past(monkeypatch):
+    monkeypatch.setattr("src.pipelines.utils.db.today_taipei", lambda: "2026-12-30")
+    log = MagicMock()
+
+    log_missing_daily_data(log, dataset="日成交資訊", target_date="2026-12-30")
+    log.info.assert_called_once()
+    log.warning.assert_not_called()
+
+    log.reset_mock()
+    log_missing_daily_data(log, dataset="日成交資訊", target_date="2026-12-29")
+    log.warning.assert_called_once()
+    log.info.assert_not_called()
+
+
+def test_pipeline_cli_invocation_emits_no_runpy_runtime_warning():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "error::RuntimeWarning",
+            "-m",
+            "src.pipelines.stock_list.update",
+            "--help",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+

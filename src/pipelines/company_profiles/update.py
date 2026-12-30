@@ -15,6 +15,7 @@ from src.pipelines.utils import (
     add_common_args,
     add_market_arg,
     add_symbol_args,
+    add_types_arg,
     fetch_target_stocks,
     parse_csv_list,
 )
@@ -22,7 +23,7 @@ from src.providers import MopsClient
 from src.storage import DatabaseConnector, DatabaseFactory, PostgreConfig
 from src.utils.logging import LogClient
 
-from ._utils import transform_profile_row
+from ._utils import DEFAULT_COMPANY_TYPES, transform_profile_row
 
 
 def _fetch_existing_profile_ids(db: DatabaseConnector) -> set[int]:
@@ -34,6 +35,7 @@ def sync_company_profiles(
     db: DatabaseConnector,
     *,
     market: str = "all",
+    types: Sequence[str] | None = DEFAULT_COMPANY_TYPES,
     symbols: Sequence[str] | None = None,
     only_missing: bool = False,
     only_active: bool = False,
@@ -43,12 +45,17 @@ def sync_company_profiles(
     client: MopsClient | None = None,
     log: LogClient | None = None,
 ) -> int:
-    """逐檔抓取公司基本資訊並 upsert 至 info.company_profiles（固定只抓 type='stock'）。"""
+    """逐檔抓取公司基本資訊並 upsert 至 info.company_profiles（預設涵蓋 stock 與 innovation_board）。"""
     mops_client = client or MopsClient()
+    type_filter = (
+        None
+        if not types or any(t.strip().lower() == "all" for t in types)
+        else list(types)
+    )
     targets = fetch_target_stocks(
         db,
         market=market,
-        types=("stock",),
+        types=type_filter,
         symbols=symbols,
         only_active=only_active,
         only_tradable=only_tradable,
@@ -135,19 +142,21 @@ def build_parser() -> argparse.ArgumentParser:
         description="Sync company profiles from MOPS into info.company_profiles (stocks only)."
     )
     add_market_arg(parser, choices=("all", "twse", "tpex", "esb"), default="all")
+    add_types_arg(parser, default=DEFAULT_COMPANY_TYPES)
     add_symbol_args(parser)
     parser.add_argument(
         "--only-missing",
         action="store_true",
         help="Only fetch companies that do not yet exist in info.company_profiles.",
     )
-    add_common_args(parser)
+    add_common_args(parser, default_batch_size=200)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     symbols = parse_csv_list(args.symbols)
+    types = parse_csv_list(args.types)
     config = PostgreConfig.from_env(env_file=args.env_file)
 
     with LogClient("company_profiles", level=args.log_level) as log:
@@ -156,6 +165,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sync_company_profiles(
                     db,
                     market=args.market,
+                    types=types,
                     symbols=symbols,
                     only_missing=args.only_missing,
                     only_active=args.only_active,

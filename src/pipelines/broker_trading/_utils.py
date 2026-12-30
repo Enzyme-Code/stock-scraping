@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-DEFAULT_BROKER_TYPES: tuple[str, ...] = ("stock", "etf")
+DEFAULT_BROKER_TYPES: tuple[str, ...] = ("stock", "etf", "innovation_board")
 
 
 def transform_broker_rows(
