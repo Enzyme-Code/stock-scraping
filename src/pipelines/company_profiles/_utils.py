@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+DEFAULT_COMPANY_TYPES: tuple[str, ...] = ("stock", "innovation_board")
+
 COMPANY_PROFILE_COLUMNS: tuple[str, ...] = (
     "company_name",
     "company_abbreviation",

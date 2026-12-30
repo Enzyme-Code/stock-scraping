@@ -55,7 +55,7 @@ PYTHON=/home/conan/Documents/stock-scraping/.venv/bin/python
 0 3 * * 0 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline company_profiles >/dev/null 2>&1
 
 # 10. 季報財務指標（財報季 3/5/8/11 月每週日 06:00 ＋ 法定申報截止隔日 06:00）
-#     預設 --chunk-size 100（全市場 34 項 + CUMULATIVE_EPS 約 55 分鐘完成）
+#     預設 --chunk-size 1000（全市場含創新板 34 項 + CUMULATIVE_EPS 約 15～25 分鐘完成）
 0 6 * 3,5,8,11 0 cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline financial_metrics >/dev/null 2>&1
 0 6 1 4 * cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline financial_metrics >/dev/null 2>&1
 0 6 16 5 * cd "$PROJECT_DIR" && "$PYTHON" -m scripts.run_pipeline financial_metrics >/dev/null 2>&1

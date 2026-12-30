@@ -8,7 +8,8 @@ from typing import Any, Mapping, Sequence
 from src.providers.mops_fin.model import VALID_COMPARE_ITEMS
 
 DEFAULT_METRICS: tuple[str, ...] = tuple(sorted(VALID_COMPARE_ITEMS))
-DEFAULT_CHUNK_SIZE: int = 100
+DEFAULT_FINANCIAL_TYPES: tuple[str, ...] = ("stock", "innovation_board")
+DEFAULT_CHUNK_SIZE: int = 1000
 CUMULATIVE_EPS_METRIC: str = "CUMULATIVE_EPS"
 
 

@@ -182,13 +182,13 @@ stock-scraping/
 
 | Pipeline 目錄 | 對應資料表 | 預設篩選與業務慣例 |
 | --- | --- | --- |
-| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf")`；將 `market` 正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`）；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
-| `src/pipelines/company_profiles/` | `info.company_profiles` | 固定僅同步 `type = 'stock'`；CLI 預設每 `200` 筆批次落盤並支援 `--only-missing` 補抓缺漏公司 |
-| `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf")`、`--mode auto`（未指定 `--symbols` 採全市場日行情 `MI_INDEX` / `dailyQuotes`，指定 `--symbols` 採個股月行情 `STOCK_DAY` / `tradingStock`）；略過興櫃，僅保留 OHLCV + `value` |
+| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf", "innovation_board")`；將 `market` 正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`）；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
+| `src/pipelines/company_profiles/` | `info.company_profiles` | 預設 `types=("stock", "innovation_board")`（支援 `--types`）；CLI 預設每 `200` 筆批次落盤並支援 `--only-missing` 補抓缺漏公司 |
+| `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf", "innovation_board")`、`--mode auto`（未指定 `--symbols` 採全市場日行情 `MI_INDEX` / `dailyQuotes`，指定 `--symbols` 採個股月行情 `STOCK_DAY` / `tradingStock`）；略過興櫃，僅保留 OHLCV + `value` |
 | `src/pipelines/institutional_investors/` | `market.institutional_investors` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
 | `src/pipelines/margin_trading/` | `market.margin_trading` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |
-| `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf")`；僅支援當日排行，僅存原始買賣股數 |
-| `src/pipelines/financial_metrics/` | `fundamental.financial_metrics` | 固定僅同步 `type = 'stock'`；預設 `--chunk-size 100` 抓取全部 34 項 `VALID_COMPARE_ITEMS`（全市場約 55 分鐘完成）並自動依年度累計計算 `CUMULATIVE_EPS`（可用 `--no-cumulative-eps` 關閉） |
+| `src/pipelines/broker_trading/` | `market.broker_trading` | 預設 `types=("stock", "etf", "innovation_board")`；僅支援當日排行，僅存原始買賣股數 |
+| `src/pipelines/financial_metrics/` | `fundamental.financial_metrics` | 預設 `types=("stock", "innovation_board")`（支援 `--types`）與 `--chunk-size 1000` 抓取全部 34 項 `VALID_COMPARE_ITEMS`（全市場約 15～25 分鐘完成）並自動依年度累計計算 `CUMULATIVE_EPS`（可用 `--no-cumulative-eps` 關閉） |
 | `src/pipelines/exright_dividends/` | `fundamental.exright_announcements`、`fundamental.exright_results` | 支援 `--target`（`all`/`announcements`/`results`）；區間模式（`--start-date`）預設僅回補 `exright_results` |
 | `src/pipelines/market_indices/` | `info.market_indices`、`market.index_prices`、`market.market_statistics` | 支援 `--target`（`all`/`indices`/`taiex`/`sector_ohlc`/`statistics`）與 `--skip-existing`；TWSE 整合 `MI_INDEX`（收盤指數＋大盤統計）、`MI_5MINS_INDEX`（38 條類股 OHLC，自 2004-10-15 起）與 `MI_5MINS_HIST`（1999～2004 加權 OHLC），TPEx 整合 `sectinx`（OHLC）與 `highlight`（元／股） |
 | `src/pipelines/trading_calendar/` | `info.trading_calendar` | 預設同步當年＋明年 TWSE 官方開休市行事曆（`--years`）；`--history`（可加 `--from-db`）以加權指數真實開盤日建置 1999 年起歷史交易日曆（含週六補班日）；所有每日盤後 Pipeline 透過 `resolve_trading_dates()` / `is_trading_day()` 啟動預判開休市 |

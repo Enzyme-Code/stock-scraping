@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-DEFAULT_PRICE_TYPES: tuple[str, ...] = ("stock", "etf")
+DEFAULT_PRICE_TYPES: tuple[str, ...] = ("stock", "etf", "innovation_board")
 
 PRICE_COLUMNS: tuple[str, ...] = (
     "date",
