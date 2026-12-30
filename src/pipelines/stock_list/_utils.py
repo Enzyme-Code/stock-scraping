@@ -10,6 +10,11 @@ from src.pipelines.utils import normalize_exchange, to_simplified
 
 DEFAULT_STOCK_LIST_TYPES: tuple[str, ...] = ("stock", "etf", "innovation_board")
 
+# 寫入 info.stocks_list 時將特定 ISIN 子類別歸類為統一商品類別（臺灣創新板歸類為一般股票 stock）
+STOCK_TYPE_NORMALIZATION: dict[str, str] = {
+    "innovation_board": "stock",
+}
+
 # ON CONFLICT 更新時刻意不包含 priority 與 is_tradable，避免覆蓋未來手動設定的值
 STOCK_LIST_UPDATE_COLUMNS: tuple[str, ...] = (
     "display_name",
@@ -66,6 +71,7 @@ def transform_security_rows(
         sec_type = str(row.get("type", "")).strip()
         if allowed_types is not None and sec_type.lower() not in allowed_types:
             continue
+        stored_type = STOCK_TYPE_NORMALIZATION.get(sec_type.lower(), sec_type)
 
         name = (row.get("name") or "").strip()
         names: dict[str, str] = {}
@@ -84,7 +90,7 @@ def transform_security_rows(
             {
                 "symbol": symbol,
                 "display_name": Jsonb(names),
-                "type": sec_type,
+                "type": stored_type,
                 "isin_code": str(row.get("isin_code", "")).strip(),
                 "listing_date": row.get("listing_date"),
                 "exchange": normalize_exchange(str(row.get("market", ""))),

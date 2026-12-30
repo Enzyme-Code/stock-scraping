@@ -182,7 +182,7 @@ stock-scraping/
 
 | Pipeline 目錄 | 對應資料表 | 預設篩選與業務慣例 |
 | --- | --- | --- |
-| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf", "innovation_board")`；將 `market` 正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`）；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
+| `src/pipelines/stock_list/` | `info.stocks_list` | 預設 `types=("stock", "etf", "innovation_board")`；將 `market`（含 `上市臺灣創新板`）正規化為大寫 `exchange`（`TWSE`/`TPEX`/`ESB`），並將 `innovation_board` 統一歸類寫入為 `type = 'stock'`；整合 OpenCC 與 `MopsClient.get_list()` 寫入 `display_name`（`zh-TW`、`zh-CN`、`en`，MOPS 異常時自動降級）並搭配 `merge_jsonb_columns=("display_name",)` 保留其他語系；`priority` 預設 `0`，且 `ON CONFLICT` 不覆蓋 `priority` 與 `is_tradable` |
 | `src/pipelines/company_profiles/` | `info.company_profiles` | 預設 `types=("stock", "innovation_board")`（支援 `--types`）；CLI 預設每 `200` 筆批次落盤並支援 `--only-missing` 補抓缺漏公司 |
 | `src/pipelines/stock_prices/` | `market.stock_prices` | 預設 `types=("stock", "etf", "innovation_board")`、`--mode auto`（未指定 `--symbols` 採全市場日行情 `MI_INDEX` / `dailyQuotes`，指定 `--symbols` 採個股月行情 `STOCK_DAY` / `tradingStock`）；略過興櫃，僅保留 OHLCV + `value` |
 | `src/pipelines/institutional_investors/` | `market.institutional_investors` | 單日與平日區間回補（`--skip-existing`），移除 `name` 並對應 `symbol_id` |

@@ -15,6 +15,9 @@ MARKET_TO_EXCHANGE: dict[str, str] = {
     "tpex": "TPEX",
     "esb": "ESB",
     "上市": "TWSE",
+    "上市臺灣創新板": "TWSE",
+    "臺灣創新板": "TWSE",
+    "創新板": "TWSE",
     "上櫃": "TPEX",
     "興櫃": "ESB",
 }

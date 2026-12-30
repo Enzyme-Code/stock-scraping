@@ -86,6 +86,9 @@ def test_resolve_exchanges_and_normalize_exchange():
     assert resolve_exchanges("twse") == ["TWSE"]
     assert resolve_exchanges("all") == ["TWSE", "TPEX", "ESB"]
     assert normalize_exchange("上市") == "TWSE"
+    assert normalize_exchange("上市臺灣創新板") == "TWSE"
+    assert normalize_exchange("臺灣創新板") == "TWSE"
+    assert normalize_exchange("創新板") == "TWSE"
     assert normalize_exchange("上櫃") == "TPEX"
     assert normalize_exchange("興櫃") == "ESB"
     assert normalize_exchange("nasdaq") == "NASDAQ"

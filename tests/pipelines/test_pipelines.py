@@ -282,6 +282,29 @@ def test_stock_list_missing_name_does_not_overwrite_translations():
     assert db.updates[0]["records"][0]["display_name"].obj == {}
 
 
+def test_stock_list_normalizes_innovation_board_to_stock_and_twse():
+    db = _FakeDB(stocks=[])
+    twse = MagicMock()
+    twse.get_list.return_value = [
+        {
+            "symbol": "6854",
+            "name": "錼創科技-KY創",
+            "type": "innovation_board",
+            "isin_code": "KYG7148D1025",
+            "listing_date": "2022-08-18",
+            "market": "上市臺灣創新板",
+            "industry": "光電業",
+            "cfi_code": "ESVUFR",
+        }
+    ]
+    written = sync_stock_list(db, include_english=False, client=twse)
+    assert written == 1
+    rec = db.upserts[0]["records"][0]
+    assert rec["symbol"] == "6854"
+    assert rec["type"] == "stock"
+    assert rec["exchange"] == "TWSE"
+
+
 def test_sync_company_profiles_only_missing_and_exact_columns():
     db = _FakeDB()
     db.existing_profile_ids = {2}
